@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;padding:12px;background:#f2f4f7;font-family:-apple-system,"Hiragino Sans",sans-serif;--primary-text-color:#1c1c1e;--secondary-text-color:#6b6b70}ha-card{display:block;background:#fff;border-radius:12px;box-shadow:0 1px 3px #0003}</style>
+<div id="root"></div><script type="module">
+navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination(); o.connect(d); o.start(); return (window.mic = d.stream); };
+import "../../custom_components/panasonic_doorphone_connect/frontend/doorphone-card.js";
+const log = (window.log = []); const sent = (window.sent = []);
+let talkCb, listenCb;
+const states = { "binary_sensor.r": { state: "off", attributes: {} }, "select.d": { state: "1", attributes: {} }, "camera.c": { state: "idle", attributes: {} } };
+window.loadCardHelpers = async () => ({ createCardElement: (c) => { log.push(["video", c.camera_view]); const e = document.createElement("div"); e.style.cssText = "height:100%;background:linear-gradient(#456,#223)"; return e; } });
+const connection = { socket: { readyState: 1, send: (b) => sent.push([...b]) },
+  subscribeMessage: async (cb, m) => { log.push(["sub", m.type]); if (m.type.endsWith("talk")) { talkCb = cb; setTimeout(() => cb({ type: "ready", handler_id: 5 }), 10); } else listenCb = cb; return async () => log.push(["unsub", m.type]); } };
+const card = (window.card = document.createElement("doorphone-card")); card.setConfig({});
+const push = (window.push = () => (card.hass = { states: { ...states }, connection,
+  callWS: async () => ({ entities: { camera: "camera.c", ring: "binary_sensor.r", door_select: "select.d" } }),
+  callService: async (d, s, x) => { log.push([d, s, x.option]); states["select.d"] = { state: x.option, attributes: {} }; push(); } }));
+window.ring = (on, n = 2) => { states["binary_sensor.r"] = { state: on ? "on" : "off", attributes: on ? { device_no: n } : {} }; push(); };
+window.endCall = () => talkCb({ type: "ended" });
+document.getElementById("root").append(card); push();
+</script>

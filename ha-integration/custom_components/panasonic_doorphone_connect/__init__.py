@@ -12,16 +12,26 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
 from .const import CONF_AUTH_TOKEN, CONF_DAEMON_URL, DOMAIN
 from .daemon import DaemonClient
+from .websocket import async_register as async_register_websocket
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+CARD_URL = f"/{DOMAIN}/doorphone-card.js"
 
 
 def build_device_info(entry: ConfigEntry) -> DeviceInfo:
@@ -48,6 +58,7 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.CAMERA,
     Platform.BUTTON,
+    Platform.SELECT,
 ]
 
 
@@ -58,6 +69,21 @@ class DoorphoneRuntime:
     # Subscribers receive every parsed event dict. Entities push their
     # callbacks here in async_added_to_hass.
     listeners: list[Any]
+    ringing: bool = False
+    # Talker ids of the calls held by intercom cards.
+    talking: set[str] = field(default_factory=set)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Serve the intercom card and its WebSocket commands."""
+    version = (await async_get_integration(hass, DOMAIN)).version
+    card = Path(__file__).parent / "frontend" / "doorphone-card.js"
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(CARD_URL, str(card), cache_headers=False)]
+    )
+    add_extra_js_url(hass, f"{CARD_URL}?v={version}")
+    async_register_websocket(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -101,6 +127,10 @@ async def _pump_events(
                 )
                 if runtime is None:
                     return
+                if event.get("event") == "doorphone.ring":
+                    runtime.ringing = bool(event.get("active"))
+                elif event.get("event") == "events.connected":
+                    runtime.ringing = False
                 for cb in list(runtime.listeners):
                     try:
                         cb(event)

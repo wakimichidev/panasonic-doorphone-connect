@@ -22,6 +22,7 @@ class DaemonState:
     base: dict[str, Any] | None
     listen: str
     daemon_version: str
+    selected_door: int | None = None
 
 
 @dataclass
@@ -67,6 +68,7 @@ class DaemonClient:
                 base=data.get("base"),
                 listen=data.get("listen", ""),
                 daemon_version=data.get("daemon_version", ""),
+                selected_door=data.get("selected_door"),
             )
 
     async def discover(self) -> DiscoverResult:
@@ -143,6 +145,48 @@ class DaemonClient:
                     f"stop_monitor failed ({resp.status}): {await resp.text()}"
                 )
 
+    async def _post(self, path: str, body: dict[str, Any]) -> None:
+        async with self._session.post(
+            f"{self._base_url}{path}", headers=self._headers(), json=body
+        ) as resp:
+            if resp.status >= 400:
+                raise DaemonError(f"POST {path} returned {resp.status}")
+
+    async def select_door(self, door_no: int) -> None:
+        """`POST /control/door` — the door shown while nothing rings."""
+        await self._post("/control/door", {"door_no": door_no})
+
+    async def answer(self, talker_id: str, source: str) -> None:
+        await self._post("/control/answer", {"talker_id": talker_id, "source": source})
+
+    async def hangup(self, talker_id: str) -> None:
+        await self._post("/control/hangup", {"talker_id": talker_id})
+
+    async def send_audio(self, talker_id: str, pcm: bytes) -> bool:
+        """Send mic audio (s16le 8 kHz mono). False when the call is over."""
+        async with self._session.post(
+            f"{self._base_url}/stream/audio/in",
+            headers={**self._headers(), "X-Talker-Token": talker_id},
+            data=pcm,
+        ) as resp:
+            if resp.status == 403:
+                return False
+            if resp.status >= 400:
+                raise DaemonError(f"POST /stream/audio/in returned {resp.status}")
+            return True
+
+    async def stream_audio(self) -> AsyncIterator[bytes]:
+        """`GET /stream/audio/out` — door audio (s16le 8 kHz mono). Passive."""
+        async with self._session.get(
+            f"{self._base_url}/stream/audio/out",
+            headers=self._headers(),
+            timeout=aiohttp.ClientTimeout(total=None, sock_read=None),
+        ) as resp:
+            if resp.status != 200:
+                raise DaemonError(f"GET /stream/audio/out returned {resp.status}")
+            async for chunk in resp.content.iter_any():
+                yield chunk
+
     async def stream_events(self) -> AsyncIterator[dict[str, Any]]:
         """`GET /events` — server-sent events of every structured daemon
         event (rings, monitor lifecycle, pair completion). Yields decoded
@@ -155,6 +199,7 @@ class DaemonClient:
         ) as resp:
             if resp.status != 200:
                 raise DaemonError(f"GET /events returned {resp.status}")
+            yield {"event": "events.connected"}
             buffer: list[str] = []
             async for raw in resp.content:
                 line = raw.decode("utf-8", errors="ignore").rstrip("\r\n")

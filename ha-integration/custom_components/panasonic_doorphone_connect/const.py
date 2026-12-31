@@ -4,6 +4,9 @@ from __future__ import annotations
 
 DOMAIN = "panasonic_doorphone_connect"
 
+# Door numbers wired to the base.
+DOORS = (1, 2, 3)
+
 # Config-entry data keys.
 CONF_DAEMON_URL = "daemon_url"
 CONF_AUTH_TOKEN = "auth_token"

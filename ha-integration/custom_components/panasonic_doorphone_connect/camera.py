@@ -67,9 +67,9 @@ class DoorCamera(Camera):
         #
         # Token is embedded in the URL because HA's stream worker hands
         # the URL to ffmpeg, which can't carry a Bearer header. Daemon
-        # accepts `?token=` for /stream/* endpoints (see
-        # require_bearer in http.rs).
-        return f"{self._daemon_url}/stream/video?token={self._auth_token}"
+        # accepts `?auth=` for /stream/* endpoints (see require_bearer in
+        # http.rs). The name matters: HA redacts `?auth=` in its stream logs.
+        return f"{self._daemon_url}/stream/video?auth={self._auth_token}"
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
