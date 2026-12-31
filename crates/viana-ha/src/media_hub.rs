@@ -30,9 +30,9 @@ use uuid::Uuid;
 /// 8 kHz sample rate, 20 ms RTP frame = 160 samples.
 pub const SAMPLES_PER_FRAME: usize = 160;
 
-/// Per-talker buffer holds up to 80 ms of PCM (4× frame interval) so the
+/// Per-talker buffer holds up to 200 ms of PCM (10× frame interval) so the
 /// mixer can pull a full frame even with bursty HA input.
-pub const TALKER_BUFFER_SAMPLES: usize = SAMPLES_PER_FRAME * 4;
+pub const TALKER_BUFFER_SAMPLES: usize = SAMPLES_PER_FRAME * 10;
 
 /// Drop a talker after this many milliseconds of mic silence with no
 /// explicit /control/hangup. Prevents a crashed client from holding a

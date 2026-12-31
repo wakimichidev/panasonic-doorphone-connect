@@ -861,6 +861,12 @@ async fn post_control_answer(
         "talker_count": count,
     }));
     info!(source, talker_id = %req.talker_id, count, "talker joined");
+    // Actually pick up the call on the base.
+    state
+        .cmd_tx
+        .send(crate::DaemonCommand::Answer)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("queue: {e}")))?;
     Ok(Json(AnswerResponse {
         status: "ok",
         talker_id: req.talker_id,

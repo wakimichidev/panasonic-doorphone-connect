@@ -71,12 +71,21 @@ pub enum DaemonCommand {
     /// Internal: the base reported that no call is ringing any more.
     #[serde(skip)]
     RingEnded,
+    /// Internal: a talker wants to speak. Answers the ringing call, or turns
+    /// the running monitor into a talk session.
+    #[serde(skip)]
+    Answer,
+    /// Internal: the base ended the session itself.
+    #[serde(skip)]
+    BaseDisconnected,
     Quit,
 }
 
 /// How long after a ring a connectKind=2 monitor stays refused. Someone may
 /// have just answered on the base, and HA reopens its camera stream by itself.
 const RING_COOLDOWN: Duration = Duration::from_secs(60);
+/// Upper bound for an answered call, in case nobody hangs up.
+const TALK_LIMIT_SECS: u64 = 300;
 /// Upper bound for a ring preview, in case the end of the ring is missed.
 const RING_PREVIEW_LIMIT: Duration = Duration::from_secs(120);
 
@@ -579,6 +588,9 @@ struct MonitorConfig {
     connect_timeout: Duration,
     /// CC nibble for the video keepalive + challenge response.
     video_cc: u8,
+    /// 1 = talk (answers a ringing call), 2 = monitor.
+    connect_kind: u32,
+    send_disconnect: Arc<std::sync::atomic::AtomicBool>,
     /// Set to `true` by `stop_monitor` to wind the RTP loops down promptly.
     stop: tokio::sync::watch::Receiver<bool>,
 }
@@ -832,6 +844,7 @@ async fn connect_and_pump(
     // so we can await graceful disconnect before reporting MonitorEnded.
     let mut active: Option<ActiveMonitor> = None;
     let mut ringing = false;
+    let mut ring_door: Option<u32> = None;
     let mut ring_ended_at: Option<std::time::Instant> = None;
 
     // Pump WSS messages and stdin commands in lockstep. We hold the cmd_rx
@@ -873,13 +886,60 @@ async fn connect_and_pump(
                     // as Quit.
                     break LoopExit::Quit;
                 };
+                // A session that ended by itself must not block the next one.
+                if active.as_ref().is_some_and(|am| am.handle.is_finished()) {
+                    active = None;
+                }
+                let mut talk = false;
+                let cmd = if matches!(cmd, DaemonCommand::Answer) {
+                    match active.as_mut() {
+                        Some(am) if !am.ring_preview => {
+                            if !am.talking {
+                                let kick_id = kick_id_counter.fetch_add(1, Ordering::Relaxed);
+                                let seq_no = seq_no_counter.fetch_add(1, Ordering::Relaxed);
+                                let base = session.current_base_viana_id();
+                                let xml = build_talk_change_kick(kick_id, &base, seq_no, am.door_no);
+                                let _ = sender_tx.send(xml).await;
+                                am.talking = true;
+                                info!(door = am.door_no, "monitor → talk (connectChange)");
+                            }
+                            continue;
+                        }
+                        _ if !ringing => {
+                            warn!("ignoring Answer — nothing is ringing and no monitor is open");
+                            media_hub.state.lock().await.talkers.clear();
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    if let Some(am) = active.take() {
+                        let _ = am.stop_tx.send(true);
+                        let _ = am.handle.await;
+                    }
+                    talk = true;
+                    DaemonCommand::StartMonitor {
+                        media_dir: "/tmp/viana-talk".to_string(),
+                        door_no: ring_door,
+                        duration_secs: Some(TALK_LIMIT_SECS),
+                    }
+                } else {
+                    cmd
+                };
                 match cmd {
+                    DaemonCommand::Answer => {} // rewritten above
+                    DaemonCommand::BaseDisconnected => {
+                        if let Some(am) = active.as_ref().filter(|am| !am.ring_preview) {
+                            info!("base ended the session");
+                            am.send_disconnect.store(false, Ordering::Relaxed);
+                            let _ = am.stop_tx.send(true);
+                        }
+                    }
                     DaemonCommand::StartMonitor { media_dir, door_no, duration_secs } => {
                         if active.is_some() {
                             warn!("ignoring StartMonitor — a session is already active");
                             continue;
                         }
-                        if !monitor_connect_allowed(ringing, ring_ended_at.map(|t| t.elapsed())) {
+                        if !talk && !monitor_connect_allowed(ringing, ring_ended_at.map(|t| t.elapsed())) {
                             warn!("ignoring StartMonitor — a call is ringing or has just ended");
                             continue;
                         }
@@ -912,6 +972,7 @@ async fn connect_and_pump(
                                 .and_then(|b| b.assigned_terminal),
                         );
                         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+                        let send_disconnect = Arc::new(std::sync::atomic::AtomicBool::new(true));
                         let cfg = MonitorConfig {
                             local_ip: session.local_ip.clone(),
                             media_dir: media_dir.clone(),
@@ -919,6 +980,8 @@ async fn connect_and_pump(
                             duration,
                             connect_timeout: session.monitor_connect_timeout,
                             video_cc,
+                            connect_kind: if talk { 1 } else { 2 },
+                            send_disconnect: send_disconnect.clone(),
                             stop: stop_rx,
                         };
                         let tx = sender_tx.clone();
@@ -966,6 +1029,9 @@ async fn connect_and_pump(
                             handle,
                             media_dir: media_dir_str,
                             ring_preview: false,
+                            door_no: door,
+                            talking: talk,
+                            send_disconnect,
                         });
                     }
                     DaemonCommand::RingStarted { door_no, sdp } => {
@@ -974,6 +1040,7 @@ async fn connect_and_pump(
                             continue;
                         }
                         ringing = true;
+                        ring_door = door_no.and_then(|d| u32::try_from(d).ok());
                         if active.as_ref().is_some_and(|am| !am.handle.is_finished()) {
                             info!("ring while a session is active — no preview");
                             continue;
@@ -1018,6 +1085,9 @@ async fn connect_and_pump(
                             handle,
                             media_dir: RING_MEDIA_DIR.to_string(),
                             ring_preview: true,
+                            door_no: ring_door.unwrap_or(session.default_door_no),
+                            talking: false,
+                            send_disconnect: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                         });
                     }
                     DaemonCommand::RingEnded => {
@@ -1077,6 +1147,11 @@ struct ActiveMonitor {
     media_dir: String,
     /// Passive preview of a ringing call; never sent a connect.
     ring_preview: bool,
+    door_no: u32,
+    talking: bool,
+    /// Cleared when the base hung up first: a late disconnect could hit a
+    /// call that someone else has open by then.
+    send_disconnect: Arc<std::sync::atomic::AtomicBool>,
 }
 
 const RING_MEDIA_DIR: &str = "/tmp/viana-ring";
@@ -1209,13 +1284,14 @@ fn build_monitor_connect_kick(
     base_viana_id: &str,
     seq_no: u32,
     door_no: u32,
+    connect_kind: u32,
     sdp: &str,
 ) -> String {
     let json = serde_json::json!({
         "request": "connect",
         "attr": {
             "deviceInfo": { "deviceNo": door_no, "deviceName": "door" },
-            "connectKind": 2,
+            "connectKind": connect_kind,
             "isSlowSpeedVideoReception": false,
         },
         "seqNo": seq_no,
@@ -1229,6 +1305,29 @@ fn build_monitor_connect_kick(
         kind: 1,
         devices: vec![base_viana_id.to_string()],
         params: vec![kick::Param::Json(json), kick::Param::Sdp(sdp.to_string())],
+    };
+    kick::to_xml(&env).unwrap_or_default()
+}
+
+/// Open the microphone on a running monitor session (`connectChange`).
+fn build_talk_change_kick(kick_id: u32, base_viana_id: &str, seq_no: u32, door_no: u32) -> String {
+    let json = serde_json::json!({
+        "request": "connectChange",
+        "attr": {
+            "deviceInfo": { "deviceNo": door_no, "deviceName": "door" },
+            "connectKind": 1,
+        },
+        "seqNo": seq_no,
+        "inHouse": true,
+    })
+    .to_string();
+    let env = kick::KickEnvelope {
+        root: kick::Root::Request,
+        command: kick::Command::KickTerminal,
+        kick_id,
+        kind: 1,
+        devices: vec![base_viana_id.to_string()],
+        params: vec![kick::Param::Json(json)],
     };
     kick::to_xml(&env).unwrap_or_default()
 }
@@ -1291,9 +1390,9 @@ async fn run_monitor(
         .unwrap()
         .insert(seq_no, resp_tx);
 
-    let xml = build_monitor_connect_kick(kick_id, &base_viana_id, seq_no as u32, cfg.door_no, &phone_sdp);
+    let xml = build_monitor_connect_kick(kick_id, &base_viana_id, seq_no as u32, cfg.door_no, cfg.connect_kind, &phone_sdp);
     sender_tx.send(xml).await.map_err(|e| anyhow::anyhow!("send connect: {e}"))?;
-    info!(seq_no, kick_id_hex = format!("{:08X}", kick_id), "sent connect (monitor) kick");
+    info!(seq_no, connect_kind = cfg.connect_kind, kick_id_hex = format!("{:08X}", kick_id), "sent connect kick");
 
     // Wait for the base's response — typically ~100ms, though some models
     // (e.g. VL-MWH710) can take ~6s when a heartbeat overlaps.
@@ -1393,8 +1492,9 @@ async fn run_monitor(
 
     let mixer_hub = media_hub.clone();
     let mixer_stop = cfg.stop.clone();
+    let mixer_cc = cfg.video_cc;
     let mixer_handle = tokio::spawn(async move {
-        run_outbound_mixer(mixer_hub, mixer_stop).await;
+        run_outbound_mixer(mixer_hub, mixer_stop, mixer_cc).await;
     });
 
     let recv_audio = tokio::spawn(receive_rtp_loop(
@@ -1408,7 +1508,7 @@ async fn run_monitor(
         base_ip_addr,
         base_audio.port,
         8, // PCMA
-        1, // audio works with the CC the original capture used
+        cfg.video_cc,
         cfg.stop.clone(),
         Some(media_hub.audio_in_tx.clone()),
         None,
@@ -1443,7 +1543,11 @@ async fn run_monitor(
         "monitor session media saved"
     );
 
-    // Send disconnect.
+    // Send disconnect, unless the base already ended the session.
+    if !cfg.send_disconnect.load(Ordering::Relaxed) {
+        pending_monitors().lock().unwrap().remove(&seq_no);
+        return Ok(());
+    }
     let dc_seq = seq_no_counter.fetch_add(1, Ordering::Relaxed);
     let dc_kid = kick_id_counter.fetch_add(1, Ordering::Relaxed);
     let dc_xml = build_disconnect_kick(dc_kid, &base_viana_id, dc_seq);
@@ -1593,6 +1697,7 @@ async fn receive_rtp_loop(
 async fn run_outbound_mixer(
     media_hub: Arc<media_hub::MediaHub>,
     mut stop: tokio::sync::watch::Receiver<bool>,
+    cc: u8,
 ) {
     use std::time::Instant;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
@@ -1689,6 +1794,9 @@ async fn run_outbound_mixer(
         let pcma = viana_media::pcma::encode(&samples);
         let mut packet = sender.build(&pcma, media_hub::SAMPLES_PER_FRAME as u32);
         viana_media::xor::unwrap_in_place(&mut packet, out_ctx.xor_data, 12);
+        // The app stamps its smartphone index into the CC nibble of every
+        // packet it sends (pst_udp_sink), after the XOR.
+        packet[0] = (packet[0] & 0xF0) | (cc & 0x0F);
         if let Err(e) = out_ctx.sock.send_to(&packet, out_ctx.base_audio_addr).await {
             warn!("outbound mixer send failed: {e}");
         }
@@ -1885,6 +1993,11 @@ async fn handle_kick_text(
         // If this looks like a `connect` response, hand it off to the monitor
         // task that's waiting on the matching seqNo.
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(json) {
+            if v.get("request").and_then(|x| x.as_str()) == Some("disconnect") {
+                if let Err(e) = cmd_tx_self.try_send(DaemonCommand::BaseDisconnected) {
+                    warn!("disconnect command send failed: {e}");
+                }
+            }
             let response_kind = v.get("response").and_then(|x| x.as_str());
             let seq_no = v.get("seqNo").and_then(|x| x.as_i64());
             if matches!(response_kind, Some("connect")) {
@@ -2040,6 +2153,25 @@ mod tests {
         // updates, etc.). Those have no callStateArray — detect_ring must
         // return None so the caller doesn't spuriously emit a ring event.
         assert!(detect_ring(FIXTURE_NONCALL_NOTIFY).is_none());
+    }
+
+    #[test]
+    fn answer_and_talk_change_requests_match_the_app() {
+        let xml = super::build_monitor_connect_kick(1, "0000000000000000", 7, 2, 1, "v=0");
+        let env = kick::from_xml(&xml).expect("connect");
+        let v: serde_json::Value = serde_json::from_str(env.json().unwrap()).unwrap();
+        assert_eq!(v["request"], "connect");
+        assert_eq!(v["attr"]["connectKind"], 1);
+        assert_eq!(v["attr"]["deviceInfo"]["deviceNo"], 2);
+        assert!(env.sdp().is_some());
+
+        let xml = super::build_talk_change_kick(1, "0000000000000000", 8, 3);
+        let env = kick::from_xml(&xml).expect("connectChange");
+        let v: serde_json::Value = serde_json::from_str(env.json().unwrap()).unwrap();
+        assert_eq!(v["request"], "connectChange");
+        assert_eq!(v["attr"]["connectKind"], 1);
+        assert_eq!(v["attr"]["deviceInfo"]["deviceNo"], 3);
+        assert!(env.sdp().is_none());
     }
 
     #[test]
