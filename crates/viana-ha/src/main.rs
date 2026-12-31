@@ -64,7 +64,26 @@ pub enum DaemonCommand {
         duration_secs: Option<u64>,
     },
     StopMonitor,
+    /// Internal: the base reported a doorbell ring. `sdp` is the video-only
+    /// offer that came with the notifyState.
+    #[serde(skip)]
+    RingStarted { door_no: Option<i64>, sdp: Option<String> },
+    /// Internal: the base reported that no call is ringing any more.
+    #[serde(skip)]
+    RingEnded,
     Quit,
+}
+
+/// How long after a ring a connectKind=2 monitor stays refused. Someone may
+/// have just answered on the base, and HA reopens its camera stream by itself.
+const RING_COOLDOWN: Duration = Duration::from_secs(60);
+/// Upper bound for a ring preview, in case the end of the ring is missed.
+const RING_PREVIEW_LIMIT: Duration = Duration::from_secs(120);
+
+/// A connectKind=2 connect cancels a ringing call on every device, so it is
+/// only allowed when nothing rings and the last ring is old enough.
+fn monitor_connect_allowed(ringing: bool, since_ring_end: Option<Duration>) -> bool {
+    !ringing && since_ring_end.map_or(true, |d| d >= RING_COOLDOWN)
 }
 
 /// Structured events the daemon emits to stdout (newline-delimited JSON).
@@ -812,6 +831,8 @@ async fn connect_and_pump(
     // held here so StopMonitor can flip its watch; the join handle is kept
     // so we can await graceful disconnect before reporting MonitorEnded.
     let mut active: Option<ActiveMonitor> = None;
+    let mut ringing = false;
+    let mut ring_ended_at: Option<std::time::Instant> = None;
 
     // Pump WSS messages and stdin commands in lockstep. We hold the cmd_rx
     // mutex for the duration of this connection so messages aren't lost; on
@@ -825,10 +846,10 @@ async fn connect_and_pump(
                 };
                 match msg {
                     Ok(Message::Text(text)) => {
-                        handle_kick_text(&text, "in", session, &sender_tx, &cmd_tx_self, active.is_some()).await;
+                        handle_kick_text(&text, "in", session, &sender_tx, &cmd_tx_self).await;
                     }
                     Ok(Message::Binary(bin)) => match std::str::from_utf8(&bin) {
-                        Ok(text) => handle_kick_text(text, "in", session, &sender_tx, &cmd_tx_self, active.is_some()).await,
+                        Ok(text) => handle_kick_text(text, "in", session, &sender_tx, &cmd_tx_self).await,
                         Err(_) => warn!(
                             bytes = bin.len(),
                             "non-UTF8 binary frame; raw hex={}",
@@ -856,6 +877,10 @@ async fn connect_and_pump(
                     DaemonCommand::StartMonitor { media_dir, door_no, duration_secs } => {
                         if active.is_some() {
                             warn!("ignoring StartMonitor — a session is already active");
+                            continue;
+                        }
+                        if !monitor_connect_allowed(ringing, ring_ended_at.map(|t| t.elapsed())) {
+                            warn!("ignoring StartMonitor — a call is ringing or has just ended");
                             continue;
                         }
                         let media_dir = PathBuf::from(media_dir);
@@ -940,7 +965,71 @@ async fn connect_and_pump(
                             stop_tx,
                             handle,
                             media_dir: media_dir_str,
+                            ring_preview: false,
                         });
+                    }
+                    DaemonCommand::RingStarted { door_no, sdp } => {
+                        // The base repeats the state every ~10 s while ringing.
+                        if ringing {
+                            continue;
+                        }
+                        ringing = true;
+                        if active.as_ref().is_some_and(|am| !am.handle.is_finished()) {
+                            info!("ring while a session is active — no preview");
+                            continue;
+                        }
+                        let Some(sdp) = sdp else {
+                            info!("ring without SDP — no preview");
+                            continue;
+                        };
+                        let video_cc = smartphone_cc(
+                            session
+                                .cfg_shared
+                                .lock()
+                                .await
+                                .base
+                                .as_ref()
+                                .and_then(|b| b.assigned_terminal),
+                        );
+                        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+                        let hub = media_hub.clone();
+                        hub.set_phase(media_hub::MonitorPhase::Preview);
+                        emit_value(serde_json::json!({
+                            "event": "monitor.started",
+                            "ts": chrono_compat_timestamp(),
+                            "phase": "preview",
+                            "door_no": door_no,
+                        }));
+                        let handle = tokio::spawn(async move {
+                            let result = run_ring_preview(&sdp, video_cc, stop_rx, hub.clone()).await;
+                            if let Err(e) = &result {
+                                warn!("ring preview failed: {e:#}");
+                            }
+                            emit_value(serde_json::json!({
+                                "event": "monitor.ended",
+                                "ts": chrono_compat_timestamp(),
+                                "ok": result.is_ok(),
+                            }));
+                            hub.set_phase(media_hub::MonitorPhase::Idle);
+                            result
+                        });
+                        active = Some(ActiveMonitor {
+                            stop_tx,
+                            handle,
+                            media_dir: RING_MEDIA_DIR.to_string(),
+                            ring_preview: true,
+                        });
+                    }
+                    DaemonCommand::RingEnded => {
+                        if ringing {
+                            ringing = false;
+                            ring_ended_at = Some(std::time::Instant::now());
+                        }
+                        if active.as_ref().is_some_and(|am| am.ring_preview) {
+                            if let Some(am) = active.take() {
+                                let _ = am.stop_tx.send(true);
+                            }
+                        }
                     }
                     DaemonCommand::StopMonitor => {
                         if let Some(am) = active.take() {
@@ -986,6 +1075,71 @@ struct ActiveMonitor {
     handle: tokio::task::JoinHandle<Result<()>>,
     #[allow(dead_code)]
     media_dir: String,
+    /// Passive preview of a ringing call; never sent a connect.
+    ring_preview: bool,
+}
+
+const RING_MEDIA_DIR: &str = "/tmp/viana-ring";
+
+struct RingVideo {
+    addr: std::net::SocketAddr,
+    xor: [u8; 8],
+    auth_a: [u8; 8],
+    auth_b: [u8; 8],
+}
+
+/// Where and how to receive the caller's video, from the ring's own SDP.
+fn ring_video(sdp: &str) -> Result<RingVideo> {
+    let sdp = viana_protocol::sdp::parse(sdp).context("parse ring SDP")?;
+    let ip: std::net::IpAddr = sdp
+        .connection_ip
+        .as_deref()
+        .context("ring SDP missing c=")?
+        .parse()
+        .context("ring SDP c= address")?;
+    let v = sdp.video().context("ring SDP has no video")?;
+    Ok(RingVideo {
+        addr: std::net::SocketAddr::new(ip, v.port),
+        xor: v.xor_data.context("ring SDP: no xorData")?,
+        auth_a: v.xor_auth_a.context("ring SDP: no xorAuthA")?,
+        auth_b: v.xor_auth_b.context("ring SDP: no xorAuthB")?,
+    })
+}
+
+/// Receive the caller's video while the bell rings, without telling the base
+/// anything over the kick channel: no connect (it would cancel the call) and
+/// no disconnect at the end (someone may have answered on another device).
+async fn run_ring_preview(
+    sdp: &str,
+    video_cc: u8,
+    stop: tokio::sync::watch::Receiver<bool>,
+    media_hub: Arc<media_hub::MediaHub>,
+) -> Result<()> {
+    let v = ring_video(sdp)?;
+    let dir = PathBuf::from(RING_MEDIA_DIR);
+    tokio::fs::create_dir_all(&dir).await?;
+    let file = tokio::fs::File::create(dir.join("video.bin")).await?;
+    let sock = Arc::new(tokio::net::UdpSocket::bind("0.0.0.0:0").await.context("video bind")?);
+    info!(base = %v.addr, video_cc, "ring preview: receiving video without connect");
+    let n = receive_rtp_loop(
+        "ring-video",
+        sock,
+        v.xor,
+        v.auth_a,
+        v.auth_b,
+        file,
+        RING_PREVIEW_LIMIT,
+        v.addr.ip(),
+        v.addr.port(),
+        97,
+        video_cc,
+        stop,
+        None,
+        Some(media_hub.video_in_tx.clone()),
+    )
+    .await?;
+    info!(video_packets = n, "ring preview ended (no disconnect sent)");
+    Ok(())
 }
 
 // `pump_recv` was inlined into `connect_and_pump`'s select! loop so we can
@@ -1637,7 +1791,6 @@ async fn handle_kick_text(
     session: &SessionConfig,
     sender_tx: &tokio::sync::mpsc::Sender<String>,
     cmd_tx_self: &tokio::sync::mpsc::Sender<DaemonCommand>,
-    monitor_already_active: bool,
 ) {
     let ts = chrono_compat_timestamp();
     let parsed = match kick::from_xml(text) {
@@ -1713,8 +1866,20 @@ async fn handle_kick_text(
 
             // Upstream auto-fires a monitor session here. On VL-SWH705 a
             // connectKind=2 connect during a ring cancels the call on the base
-            // and on every registered phone, so only report the ring.
-            let _ = (cmd_tx_self, monitor_already_active);
+            // and on every registered phone. The ring itself carries the SDP
+            // for its video, so preview that passively instead.
+            let cmd = if ring.active {
+                DaemonCommand::RingStarted {
+                    door_no: ring.device_no,
+                    sdp: parsed.sdp().map(str::to_owned),
+                }
+            } else {
+                DaemonCommand::RingEnded
+            };
+            // try_send: this runs inside the loop that drains the channel.
+            if let Err(e) = cmd_tx_self.try_send(cmd) {
+                warn!("ring command send failed: {e}");
+            }
         }
 
         // If this looks like a `connect` response, hand it off to the monitor
@@ -1875,6 +2040,28 @@ mod tests {
         // updates, etc.). Those have no callStateArray — detect_ring must
         // return None so the caller doesn't spuriously emit a ring event.
         assert!(detect_ring(FIXTURE_NONCALL_NOTIFY).is_none());
+    }
+
+    #[test]
+    fn ring_sdp_yields_the_lan_video_endpoint() {
+        // Two c= lines (WAN first, LAN second) and video only, as VL-SWH705 sends.
+        let sdp = "v=0\no=baseset 0 0 IN IP4 192.0.2.1\ns=\nc=IN IP4 198.51.100.7\nc=IN IP4 192.0.2.1\nt=0 0\n\
+                   m=video 62003 RTP/AVP 97\na=key-mgmt:pairingId aa96f943\na=key-mgmt:xorData p5KM2WrWCP8=\n\
+                   a=key-mgmt:xorAuthA 2coyeqPOSJA=\na=key-mgmt:xorAuthB PxULHmY023M=\na=sendonly\n";
+        let v = super::ring_video(sdp).expect("endpoint");
+        assert_eq!(v.addr.to_string(), "192.0.2.1:62003");
+        assert!(super::ring_video("v=0\nc=IN IP4 192.0.2.1\n").is_err());
+    }
+
+    #[test]
+    fn monitor_connect_is_refused_around_a_ring() {
+        use super::{RING_COOLDOWN, monitor_connect_allowed as ok};
+        use std::time::Duration;
+        assert!(ok(false, None));
+        assert!(!ok(true, None));
+        assert!(!ok(true, Some(RING_COOLDOWN)));
+        assert!(!ok(false, Some(Duration::from_secs(1))));
+        assert!(ok(false, Some(RING_COOLDOWN)));
     }
 
     #[test]
