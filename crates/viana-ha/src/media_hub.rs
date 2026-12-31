@@ -19,7 +19,7 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -117,6 +117,8 @@ pub struct MediaHub {
     pub state: Mutex<HubState>,
     /// 0=idle, 1=preview, 2=talking. Read with relaxed ordering.
     phase: AtomicU8,
+    /// Door shown when a viewer opens the camera while nothing rings.
+    selected_door: AtomicU32,
 }
 
 impl MediaHub {
@@ -126,11 +128,20 @@ impl MediaHub {
             video_in_tx: broadcast::channel(256).0,
             state: Mutex::new(HubState::new()),
             phase: AtomicU8::new(MonitorPhase::Idle as u8),
+            selected_door: AtomicU32::new(1),
         })
     }
 
     pub fn phase(&self) -> MonitorPhase {
         MonitorPhase::from_u8(self.phase.load(Ordering::Relaxed))
+    }
+
+    pub fn selected_door(&self) -> u32 {
+        self.selected_door.load(Ordering::Relaxed)
+    }
+
+    pub fn set_selected_door(&self, door_no: u32) {
+        self.selected_door.store(door_no, Ordering::Relaxed);
     }
 
     pub fn set_phase(&self, phase: MonitorPhase) {

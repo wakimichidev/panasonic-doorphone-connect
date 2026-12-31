@@ -71,6 +71,9 @@ pub async fn serve(state: ApiState) -> anyhow::Result<()> {
         // muxed with PCMA audio into MPEG-TS. There's no standalone
         // audio endpoint; intercom audio is the camera's audio track.
         .route("/stream/video", get(get_stream_video))
+        // Door audio alone, for clients that need less delay than MPEG-TS.
+        .route("/stream/audio/out", get(get_stream_audio_out))
+        .route("/control/door", post(post_control_door))
         // Outbound mic input + answer/hangup control.
         .route("/control/answer", post(post_control_answer))
         .route("/control/hangup", post(post_control_hangup))
@@ -106,7 +109,8 @@ async fn require_bearer(
     let expected = state.config.lock().await.server.auth_token.clone();
     // /stream/video is consumed by HA's stream worker → ffmpeg, which
     // can't carry a Bearer header through the URL hand-off. Accept the
-    // token as a `?token=` query param for /stream/* endpoints. Same
+    // token as a `?auth=` query param for /stream/* endpoints (HA redacts
+    // that name in its stream logs; `?token=` stays for older clients). Same
     // secret value as the Bearer header.
     let from_query = if req.uri().path().starts_with("/stream/") {
         req.uri()
@@ -114,7 +118,7 @@ async fn require_bearer(
             .and_then(|q| {
                 q.split('&')
                     .filter_map(|kv| kv.split_once('='))
-                    .find_map(|(k, v)| (k == "token").then(|| v.to_string()))
+                    .find_map(|(k, v)| matches!(k, "token" | "auth").then(|| v.to_string()))
             })
     } else {
         None
@@ -138,6 +142,7 @@ struct StateView {
     base: Option<BaseConfig>,
     listen: String,
     daemon_version: &'static str,
+    selected_door: u32,
 }
 
 async fn get_state(State(state): State<ApiState>) -> Json<StateView> {
@@ -147,6 +152,7 @@ async fn get_state(State(state): State<ApiState>) -> Json<StateView> {
         base: cfg.base.clone(),
         listen: cfg.server.listen.clone(),
         daemon_version: env!("CARGO_PKG_VERSION"),
+        selected_door: state.media_hub.selected_door(),
     })
 }
 
@@ -519,7 +525,7 @@ async fn increment_consumer_and_maybe_start(state: &ApiState) -> ConsumerGuard {
     if should_start {
         let cmd = crate::DaemonCommand::StartMonitor {
             media_dir: "/tmp/viana-stream".to_string(),
-            door_no: Some(1),
+            door_no: Some(state.media_hub.selected_door()),
             duration_secs: Some(0),
         };
         if let Err(e) = state.cmd_tx.try_send(cmd) {
@@ -816,6 +822,62 @@ async fn get_stream_video(
 // ===========================================================================
 // Phase 4 — outbound mic + answer/hangup control
 // ===========================================================================
+
+/// Highest door number the base family supports.
+const MAX_DOORS: u32 = 4;
+
+#[derive(Deserialize)]
+struct DoorRequest {
+    door_no: u32,
+}
+
+/// `POST /control/door {door_no}` — choose the door shown while nothing
+/// rings. A running monitor moves to that door; a call is left alone.
+async fn post_control_door(
+    State(state): State<ApiState>,
+    Json(req): Json<DoorRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !(1..=MAX_DOORS).contains(&req.door_no) {
+        return Err((StatusCode::BAD_REQUEST, format!("door_no must be 1..={MAX_DOORS}")));
+    }
+    state.media_hub.set_selected_door(req.door_no);
+    let _ = state.events.send(serde_json::json!({
+        "event": "door.selected",
+        "door_no": req.door_no,
+    }));
+    state
+        .cmd_tx
+        .send(crate::DaemonCommand::SwitchDoor { door_no: req.door_no })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("queue: {e}")))?;
+    Ok(Json(serde_json::json!({ "door_no": req.door_no })))
+}
+
+/// `GET /stream/audio/out` — door audio as raw s16le 8 kHz mono. Passive:
+/// it never opens a session on the base by itself.
+async fn get_stream_audio_out(State(state): State<ApiState>) -> Response {
+    let mut rx = state.media_hub.audio_in_tx.subscribe();
+    let stream = async_stream::stream! {
+        loop {
+            match rx.recv().await {
+                Ok(samples) => {
+                    let mut b = Vec::with_capacity(samples.len() * 2);
+                    for s in samples.iter() {
+                        b.extend_from_slice(&s.to_le_bytes());
+                    }
+                    yield Ok::<_, std::io::Error>(bytes::Bytes::from(b));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    };
+    Response::builder()
+        .header("content-type", "audio/l16;rate=8000;channels=1")
+        .header("cache-control", "no-cache")
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap()
+}
 
 #[derive(Deserialize)]
 struct AnswerRequest {

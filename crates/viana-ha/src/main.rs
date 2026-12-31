@@ -75,6 +75,10 @@ pub enum DaemonCommand {
     /// the running monitor into a talk session.
     #[serde(skip)]
     Answer,
+    /// Internal: show another door. Moves a running monitor; never touches a
+    /// ringing or answered call.
+    #[serde(skip)]
+    SwitchDoor { door_no: u32 },
     /// Internal: the base ended the session itself.
     #[serde(skip)]
     BaseDisconnected,
@@ -93,6 +97,11 @@ const RING_PREVIEW_LIMIT: Duration = Duration::from_secs(120);
 /// only allowed when nothing rings and the last ring is old enough.
 fn monitor_connect_allowed(ringing: bool, since_ring_end: Option<Duration>) -> bool {
     !ringing && since_ring_end.map_or(true, |d| d >= RING_COOLDOWN)
+}
+
+/// Whether a door change should reconnect the running session.
+fn should_switch_door(ringing: bool, ring_preview: bool, talking: bool, current: u32, wanted: u32) -> bool {
+    !ringing && !ring_preview && !talking && current != wanted
 }
 
 /// Structured events the daemon emits to stdout (newline-delimited JSON).
@@ -927,6 +936,30 @@ async fn connect_and_pump(
                 };
                 match cmd {
                     DaemonCommand::Answer => {} // rewritten above
+                    DaemonCommand::SwitchDoor { door_no } => {
+                        let switch = active.as_ref().is_some_and(|am| {
+                            should_switch_door(ringing, am.ring_preview, am.talking, am.door_no, door_no)
+                        });
+                        if !switch {
+                            continue;
+                        }
+                        if let Some(am) = active.take() {
+                            info!(from = am.door_no, to = door_no, "switching the monitored door");
+                            let _ = am.stop_tx.send(true);
+                            // The old session clears the shared outbound state on
+                            // its way out, so the next one must start after it.
+                            if tokio::time::timeout(Duration::from_secs(5), am.handle).await.is_err() {
+                                warn!("old monitor did not stop in time");
+                            }
+                        }
+                        if let Err(e) = cmd_tx_self.try_send(DaemonCommand::StartMonitor {
+                            media_dir: "/tmp/viana-stream".to_string(),
+                            door_no: Some(door_no),
+                            duration_secs: Some(0),
+                        }) {
+                            warn!("restart after door switch failed: {e}");
+                        }
+                    }
                     DaemonCommand::BaseDisconnected => {
                         if let Some(am) = active.as_ref().filter(|am| !am.ring_preview) {
                             info!("base ended the session");
@@ -2120,6 +2153,16 @@ mod tests {
 
     /// notifyState that is not call-related. detect_ring should return None.
     const FIXTURE_NONCALL_NOTIFY: &str = r#"{"request":"notifyState","attr":{"doorState":{}}}"#;
+
+    #[test]
+    fn door_change_moves_only_an_idle_monitor() {
+        use super::should_switch_door;
+        assert!(should_switch_door(false, false, false, 1, 2));
+        assert!(!should_switch_door(false, false, false, 2, 2));
+        assert!(!should_switch_door(true, false, false, 1, 2));
+        assert!(!should_switch_door(false, true, false, 1, 2));
+        assert!(!should_switch_door(false, false, true, 1, 2));
+    }
 
     #[test]
     fn detects_active_ring() {
