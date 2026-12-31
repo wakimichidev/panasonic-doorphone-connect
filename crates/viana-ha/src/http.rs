@@ -203,9 +203,10 @@ async fn post_discover(
 
 #[derive(Deserialize)]
 struct PairRequest {
-    /// User-supplied login password they previously set on the base unit's
-    /// own menu. CGI 107 will validate it.
-    base_login_password: String,
+    /// The login password of the official app, checked with CGI 107. Leave it
+    /// out (or empty) to pair without that check.
+    #[serde(default)]
+    base_login_password: Option<String>,
     /// Friendly name the user wants to give the door phone. Surfaces on the
     /// base's handset list and in HA.
     #[serde(default)]
@@ -214,6 +215,12 @@ struct PairRequest {
     /// Defaults to 60s if omitted.
     #[serde(default)]
     pair_window_secs: Option<u64>,
+}
+
+impl PairRequest {
+    fn password(&self) -> Option<&str> {
+        self.base_login_password.as_deref().filter(|p| !p.is_empty())
+    }
 }
 
 #[derive(Serialize)]
@@ -265,7 +272,7 @@ async fn post_pair(
     let inputs = PairInputs {
         local_ip,
         local_sip_port: 0,
-        base_login_password: &req.base_login_password,
+        base_login_password: req.password(),
         phone_name: &phone_name,
         our_viana_id: &identity.disp_id,
         our_cert: &identity.signature_device_id,
@@ -1032,7 +1039,7 @@ async fn post_stream_audio_in(
 
 #[cfg(test)]
 mod local_ip_tests {
-    use super::pick_local_ipv4;
+    use super::{pick_local_ipv4, PairRequest};
 
     #[test]
     fn concrete_listen_ip_is_used() {
@@ -1046,5 +1053,16 @@ mod local_ip_tests {
     fn loopback_listen_is_never_advertised() {
         // None is acceptable on a host without a default route.
         assert!(pick_local_ipv4("127.0.0.1:7878").map_or(true, |ip| !ip.is_loopback()));
+    }
+
+    #[test]
+    fn pairing_works_without_a_password() {
+        let password = |body: &str| {
+            let req: PairRequest = serde_json::from_str(body).unwrap();
+            req.password().map(str::to_owned)
+        };
+        assert_eq!(password(r#"{"display_name":"HA"}"#), None);
+        assert_eq!(password(r#"{"base_login_password":""}"#), None);
+        assert_eq!(password(r#"{"base_login_password":"abc1"}"#).as_deref(), Some("abc1"));
     }
 }
