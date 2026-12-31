@@ -1,0 +1,21 @@
+name: "Panasonic Doorphone Bridge (unofficial)"
+version: "0.3.0"
+slug: "viana_ha"
+description: "Registers as a Wi-Fi handset of a Panasonic Doorphone Connect base. Not affiliated with Panasonic."
+url: "https://github.com/wakimichidev/panasonic-doorphone-connect"
+arch:
+  - amd64
+  - aarch64
+startup: services
+boot: auto
+init: false
+host_network: true
+map:
+  - type: addon_config
+    read_only: false
+  - type: homeassistant_config
+    read_only: false
+options:
+  create_identity: false
+schema:
+  create_identity: bool
