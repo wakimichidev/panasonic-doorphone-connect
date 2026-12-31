@@ -8,6 +8,72 @@ Unofficial Home Assistant integration for Panasonic Doorphone Connect. After the
 
 **Not affiliated with Panasonic. Provided as-is. Expect breakage, cloud-side refusal, and firmware drift.**
 
+## この fork について / About this fork
+
+[jethac/panasonic-doorphone-connect](https://github.com/jethac/panasonic-doorphone-connect) の fork です。プロトコルの解析とデーモンの大部分は上流の成果です。この fork は、Home Assistant のアドオン、インターホンのカード、HomeKit 用の Scrypted プラグインを足しています。
+
+This is a fork of [jethac/panasonic-doorphone-connect](https://github.com/jethac/panasonic-doorphone-connect). The protocol work and most of the daemon are theirs. This fork adds a Home Assistant app (add-on), an intercom card, and a Scrypted plugin for HomeKit.
+
+| 足したもの / Added | 内容 / What it does |
+|---|---|
+| `viana_ha/` | デーモンを動かすアドオン / Runs the daemon as an app |
+| `ha-integration/` | カード `custom:doorphone-card`、カメラの切り替え、HA の画面からの通話 / Card, door selection, talk from HA |
+| `scrypted-plugin/` | HomeKit のドアベルとして出す（映像・呼び鈴・双方向の音声） / HomeKit doorbell with video, ring and two-way audio |
+| `crates/` | 着信中の映像を応答せずに見る、応答して話す、子機番号が 1 以外でも映像が出る、ループバックのアドレスを親機に伝えない / Preview while ringing without answering, answer and talk, video on handset numbers other than 1, no loopback address sent to the base |
+
+着信しても自動では応答しません。親機と他の子機はそのまま鳴り続けます。解錠の機能はありません。
+
+A ring is never answered automatically, so the base and the other handsets keep ringing. There is no unlock function.
+
+**確認した機種 / Tested on:** VL-SWH705KS（この fork で確認したのはこの 1 機種だけ / the only model tested with this fork）
+
+### アドオンでの入れ方 / Install as an app
+
+1. HA のアドオンストアの「リポジトリ」に `https://github.com/wakimichidev/panasonic-doorphone-connect` を足し、「Panasonic Doorphone Bridge (unofficial)」を入れる。HA の機器の中でビルドするので時間がかかる
+2. 端末の身分（`kiki.dat` ほか）が無ければ、アドオンの設定で `create_identity` を有効にする。登録のときに、パナソニックのクラウドへ発行を 1 回要求する。既定は無効で、身分が無ければ起動しない
+3. アドオンを起動する
+4. `ha-integration/custom_components/panasonic_doorphone_connect` を `<config>/custom_components/` に写し、HA を再起動する
+5. 親機で「スマートフォンの登録」の画面を出し、HA で「Doorphone Connect (Unofficial)」を追加して、親機のログインパスワードを入れる
+6. 登録が済んだら、アドオンを再起動する
+
+1. Add `https://github.com/wakimichidev/panasonic-doorphone-connect` to the app store repositories and install "Panasonic Doorphone Bridge (unofficial)". It is built on your HA machine, so it takes a while.
+2. If you have no identity files, turn on `create_identity`. One identity is requested from Panasonic's cloud when you pair. It is off by default, and the app refuses to start without an identity.
+3. Start the app.
+4. Copy `ha-integration/custom_components/panasonic_doorphone_connect` to `<config>/custom_components/` and restart HA.
+5. Open the smartphone registration screen on the base, add "Doorphone Connect (Unofficial)" in HA, and enter the base's login password.
+6. Restart the app once pairing is done.
+
+### カード / Card
+
+```yaml
+type: custom:doorphone-card
+title: ドアホン            # 任意 / optional
+doors: [門, 玄関, 勝手口]  # 任意 / optional
+```
+
+マイクは、https で開いた HA か HA のアプリでだけ使えます。親機につなげるカメラは同時に 1 台です。
+
+The microphone needs HA over https or the HA app. The base connects one camera at a time.
+
+### HomeKit
+
+Scrypted を HA と同じホストで、ホストのネットワークで動かしていることが前提です（API は `127.0.0.1:7878` だけで待ちます）。
+
+Scrypted must run on the same host as HA with host networking; the API listens on `127.0.0.1:7878` only.
+
+```bash
+cd scrypted-plugin
+npm ci
+npx scrypted login <scrypted-host>
+npm run build && npm run scrypted-deploy <scrypted-host>
+```
+
+プラグインの設定に、アドオンの設定フォルダの `config.toml` にある `auth_token` を入れます。拡張は HomeKit だけを有効にし、Rebroadcast は外します。
+
+Put the `auth_token` from `config.toml` in the app's config folder into the plugin settings. Enable the HomeKit extension only, and turn Rebroadcast off.
+
+---
+
 ## 現状 / Status
 
 自宅の VL-MWD505 向けに稼働中ですが、HACS 向けに磨いたパッケージでも、誰の環境でもそのまま動くサポート付き製品でもありません（無保証・現状有姿）。2026 年 12 月に長期稼働向けの安定化修正（WSS 再接続時の ELB パーティション再取得、起動時 LAN 探索による親機 DHCP IP 追従、WSS 切断時のモニタ終了処理修正）を反映しました。
