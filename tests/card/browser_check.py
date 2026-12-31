@@ -1,4 +1,4 @@
-"""カードの動きを偽の HA で試す。使い方: ha-integration の直下で python3 -m http.server 8769 を動かし、playwright 入りの python で browser_check.py <画面の保存先>"""
+"""カードの動きを偽の HA で試す。使い方: リポジトリの直下で python3 -m http.server 8769 を動かし、playwright 入りの python で browser_check.py <画面の保存先>"""
 import sys
 from playwright.sync_api import sync_playwright
 S=sys.argv[1]; ok=True

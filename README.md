@@ -17,7 +17,7 @@ This is a fork of [jethac/panasonic-doorphone-connect](https://github.com/jethac
 | 足したもの / Added | 内容 / What it does |
 |---|---|
 | `viana_ha/` | デーモンを動かすアドオン / Runs the daemon as an app |
-| `ha-integration/` | カード `custom:doorphone-card`、カメラの切り替え、HA の画面からの通話 / Card, door selection, talk from HA |
+| `custom_components/` | カード `custom:doorphone-card`、カメラの切り替え、HA の画面からの通話 / Card, door selection, talk from HA |
 | `scrypted-plugin/` | HomeKit のドアベルとして出す（映像・呼び鈴・双方向の音声） / HomeKit doorbell with video, ring and two-way audio |
 | `crates/` | 着信中の映像を応答せずに見る、応答して話す、子機番号が 1 以外でも映像が出る、ループバックのアドレスを親機に伝えない / Preview while ringing without answering, answer and talk, video on handset numbers other than 1, no loopback address sent to the base |
 
@@ -32,14 +32,14 @@ A ring is never answered automatically, so the base and the other handsets keep 
 1. HA のアドオンストアの「リポジトリ」に `https://github.com/wakimichidev/panasonic-doorphone-connect` を足し、「Panasonic Doorphone Bridge (unofficial)」を入れる。HA の機器の中でビルドするので時間がかかる
 2. 端末の身分（`kiki.dat` ほか）が無ければ、アドオンの設定で `create_identity` を有効にする。登録のときに、パナソニックのクラウドへ発行を 1 回要求する。既定は無効で、身分が無ければ起動しない
 3. アドオンを起動する
-4. `ha-integration/custom_components/panasonic_doorphone_connect` を `<config>/custom_components/` に写し、HA を再起動する
+4. HACS の「カスタムリポジトリ」に同じ URL を種類「統合」で足し、「Panasonic Doorphone Connect (unofficial)」をダウンロードして HA を再起動する（HACS を使わないなら `custom_components/panasonic_doorphone_connect` を `<config>/custom_components/` に写す）
 5. 親機で「スマートフォンの登録」の画面を出し、HA で「Doorphone Connect (Unofficial)」を追加して、親機のログインパスワードを入れる
 6. 登録が済んだら、アドオンを再起動する
 
 1. Add `https://github.com/wakimichidev/panasonic-doorphone-connect` to the app store repositories and install "Panasonic Doorphone Bridge (unofficial)". It is built on your HA machine, so it takes a while.
 2. If you have no identity files, turn on `create_identity`. One identity is requested from Panasonic's cloud when you pair. It is off by default, and the app refuses to start without an identity.
 3. Start the app.
-4. Copy `ha-integration/custom_components/panasonic_doorphone_connect` to `<config>/custom_components/` and restart HA.
+4. In HACS, add the same URL as a custom repository of type "Integration", download "Panasonic Doorphone Connect (unofficial)" and restart HA. Without HACS, copy `custom_components/panasonic_doorphone_connect` to `<config>/custom_components/`.
 5. Open the smartphone registration screen on the base, add "Doorphone Connect (Unofficial)" in HA, and enter the base's login password.
 6. Restart the app once pairing is done.
 
@@ -143,7 +143,7 @@ See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the protocol notes.
 | `crates/viana-protocol` | 身分発行、キック XML、SIP、SDP、LAN 発見 |
 | `crates/viana-media` | XOR、RTP、H.264、PCMA、チャレンジ応答 |
 | `crates/viana-ha` | 常駐デーモン。VIANA に繋がり、`127.0.0.1:7878` に HTTP/SSE を出す |
-| `ha-integration/custom_components/panasonic_doorphone_connect` | 薄い Home Assistant カスタムコンポーネント |
+| `custom_components/panasonic_doorphone_connect` | 薄い Home Assistant カスタムコンポーネント |
 | `assets/panasonic-ca.pem` | `*.s2.vianaaws.jp` 検証用のパナソニック CA（アプリ同梱の公開証明書） |
 | `deploy/systemd/viana-ha.service` | systemd ユニット例 |
 
@@ -152,7 +152,7 @@ See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the protocol notes.
 | `crates/viana-protocol` | Identity mint, kick XML, SIP, SDP, LAN discovery |
 | `crates/viana-media` | XOR, RTP, H.264, PCMA, challenge-response |
 | `crates/viana-ha` | Long-running daemon: VIANA client + HTTP/SSE on `127.0.0.1:7878` |
-| `ha-integration/custom_components/panasonic_doorphone_connect` | Thin Home Assistant custom component |
+| `custom_components/panasonic_doorphone_connect` | Thin Home Assistant custom component |
 | `assets/panasonic-ca.pem` | Panasonic CA shipped in the official app, used to verify `*.s2.vianaaws.jp` |
 | `deploy/systemd/viana-ha.service` | Example systemd unit |
 
@@ -176,7 +176,7 @@ install -m 0755 target/release/viana-ha /opt/viana-ha/bin/viana-ha
 sudo systemctl enable --now viana-ha
 
 # 2. HA カスタムコンポーネント
-# ha-integration/custom_components/panasonic_doorphone_connect を
+# custom_components/panasonic_doorphone_connect を
 # <config>/custom_components/panasonic_doorphone_connect へコピーし、HA を再起動
 
 # 3. 発見ファイル（Config Flow が URL とトークンを聞かないようにする）
@@ -198,7 +198,7 @@ install -m 0755 target/release/viana-ha /opt/viana-ha/bin/viana-ha
 sudo systemctl enable --now viana-ha
 
 # 2. HA custom component
-# Copy ha-integration/custom_components/panasonic_doorphone_connect
+# Copy custom_components/panasonic_doorphone_connect
 # to <config>/custom_components/panasonic_doorphone_connect and restart HA
 
 # 3. Discovery file so Config Flow never asks for a URL or token
@@ -210,9 +210,9 @@ sudo systemctl enable --now viana-ha
 #    password, press the pair button on the base
 ```
 
-自動化の例は [`ha-integration/custom_components/panasonic_doorphone_connect/AUTOMATIONS.md`](ha-integration/custom_components/panasonic_doorphone_connect/AUTOMATIONS.md) です。
+自動化の例は [`custom_components/panasonic_doorphone_connect/AUTOMATIONS.md`](custom_components/panasonic_doorphone_connect/AUTOMATIONS.md) です。
 
-Automation snippets live in [`ha-integration/custom_components/panasonic_doorphone_connect/AUTOMATIONS.md`](ha-integration/custom_components/panasonic_doorphone_connect/AUTOMATIONS.md).
+Automation snippets live in [`custom_components/panasonic_doorphone_connect/AUTOMATIONS.md`](custom_components/panasonic_doorphone_connect/AUTOMATIONS.md).
 
 ## セキュリティ / Security
 
