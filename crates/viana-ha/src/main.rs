@@ -558,6 +558,8 @@ struct MonitorConfig {
     door_no: u32,
     duration: Duration,
     connect_timeout: Duration,
+    /// CC nibble for the video keepalive + challenge response.
+    video_cc: u8,
     /// Set to `true` by `stop_monitor` to wind the RTP loops down promptly.
     stop: tokio::sync::watch::Receiver<bool>,
 }
@@ -875,6 +877,15 @@ async fn connect_and_pump(
                             warn!("ignoring StartMonitor — base.viana_id has not been learned yet");
                             continue;
                         }
+                        let video_cc = smartphone_cc(
+                            session
+                                .cfg_shared
+                                .lock()
+                                .await
+                                .base
+                                .as_ref()
+                                .and_then(|b| b.assigned_terminal),
+                        );
                         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
                         let cfg = MonitorConfig {
                             local_ip: session.local_ip.clone(),
@@ -882,6 +893,7 @@ async fn connect_and_pump(
                             door_no: door,
                             duration,
                             connect_timeout: session.monitor_connect_timeout,
+                            video_cc,
                             stop: stop_rx,
                         };
                         let tx = sender_tx.clone();
@@ -1242,6 +1254,7 @@ async fn run_monitor(
         base_ip_addr,
         base_audio.port,
         8, // PCMA
+        1, // audio works with the CC the original capture used
         cfg.stop.clone(),
         Some(media_hub.audio_in_tx.clone()),
         None,
@@ -1257,6 +1270,7 @@ async fn run_monitor(
         base_ip_addr,
         base_video.port,
         97, // dynamic H.264
+        cfg.video_cc,
         cfg.stop.clone(),
         None,
         Some(media_hub.video_in_tx.clone()),
@@ -1308,6 +1322,7 @@ async fn receive_rtp_loop(
     base_ip: std::net::IpAddr,
     base_port: u16,
     payload_type: u8,
+    cc: u8,
     mut stop: tokio::sync::watch::Receiver<bool>,
     audio_pcm_tx: Option<broadcast::Sender<Arc<Vec<i16>>>>,
     video_h264_tx: Option<broadcast::Sender<Arc<Vec<u8>>>>,
@@ -1318,7 +1333,7 @@ async fn receive_rtp_loop(
     use tokio::io::AsyncWriteExt;
     let base_addr = std::net::SocketAddr::new(base_ip, base_port);
 
-    let keepalive = build_rtp_keepalive(payload_type);
+    let keepalive = build_rtp_keepalive(payload_type, cc);
 
     if let Err(e) = sock.send_to(&keepalive, base_addr).await {
         warn!(label, ?e, "initial keepalive send failed");
@@ -1361,7 +1376,8 @@ async fn receive_rtp_loop(
                 // Challenge packets identified BEFORE XOR-decrypt because the
                 // X bit lives in byte 0 (offset < 12, untouched by the XOR).
                 if viana_media::challenge::is_challenge(wire) {
-                    let response = viana_media::challenge::build_response(wire, auth_a, auth_b);
+                    let mut response = viana_media::challenge::build_response(wire, auth_a, auth_b);
+                    response[0] = (response[0] & 0xF0) | (cc & 0x0F);
                     if let Err(e) = sock.send_to(&response, base_addr).await {
                         warn!(label, ?e, "challenge response send failed");
                     }
@@ -1531,13 +1547,23 @@ async fn run_outbound_mixer(
 /// Observed keepalives look like: `41 PT 00 00 00 00
 /// 00 00 86 91 a7 80`. The fixed SSRC `8691a780` is what the legit app uses;
 /// the base appears to ignore SSRC mismatches.
-fn build_rtp_keepalive(payload_type: u8) -> [u8; 12] {
+fn build_rtp_keepalive(payload_type: u8, cc: u8) -> [u8; 12] {
     [
-        0x41, payload_type,
+        0x40 | (cc & 0x0F), payload_type,
         0x00, 0x00,             // seq = 0
         0x00, 0x00, 0x00, 0x00, // timestamp = 0
         0x86, 0x91, 0xa7, 0x80, // SSRC
     ]
+}
+
+/// CC nibble the base expects on the video port: the smartphone's index, i.e.
+/// terminal 21 -> 1, 22 -> 2, ... The base silently ignores any other value,
+/// so a bridge that is not the first registered phone gets audio but no video.
+fn smartphone_cc(assigned_terminal: Option<u32>) -> u8 {
+    match assigned_terminal {
+        Some(t @ 21..=28) => (t - 20) as u8,
+        _ => 1,
+    }
 }
 
 #[derive(Debug)]
@@ -1685,22 +1711,10 @@ async fn handle_kick_text(
                 "smartp_no": ring.smartp_no,
             }));
 
-            // Auto-fire monitor session on ring start (preview mode) so live
-            // video/audio is ready without user action. If monitor is already
-            // active, no-op.
-            // overlaps with someone manually viewing — fine).
-            if ring.active && !monitor_already_active {
-                let cmd = DaemonCommand::StartMonitor {
-                    media_dir: "/tmp/viana-ring".to_string(),
-                    door_no: ring.device_no.map(|n| n as u32),
-                    duration_secs: Some(0), // 0 = until stop / idle teardown
-                };
-                if let Err(e) = cmd_tx_self.try_send(cmd) {
-                    warn!("auto-monitor StartMonitor send failed: {e}");
-                } else {
-                    info!("ring detected → auto-fired monitor session");
-                }
-            }
+            // Upstream auto-fires a monitor session here. On VL-SWH705 a
+            // connectKind=2 connect during a ring cancels the call on the base
+            // and on every registered phone, so only report the ring.
+            let _ = (cmd_tx_self, monitor_already_active);
         }
 
         // If this looks like a `connect` response, hand it off to the monitor
@@ -1861,6 +1875,16 @@ mod tests {
         // updates, etc.). Those have no callStateArray — detect_ring must
         // return None so the caller doesn't spuriously emit a ring event.
         assert!(detect_ring(FIXTURE_NONCALL_NOTIFY).is_none());
+    }
+
+    #[test]
+    fn video_cc_follows_assigned_terminal() {
+        use super::{build_rtp_keepalive, smartphone_cc};
+        assert_eq!(smartphone_cc(Some(21)), 1);
+        assert_eq!(smartphone_cc(Some(23)), 3);
+        assert_eq!(smartphone_cc(None), 1);
+        assert_eq!(build_rtp_keepalive(97, 1)[..2], [0x41, 0x61]);
+        assert_eq!(build_rtp_keepalive(97, 3)[..2], [0x43, 0x61]);
     }
 
     #[test]
