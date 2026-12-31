@@ -1,0 +1,17 @@
+{
+  "name": "@local/viana-doorphone",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "build": "scrypted-webpack",
+    "scrypted-deploy": "scrypted-deploy",
+    "test": "node --test test/*.test.js"
+  },
+  "scrypted": {
+    "name": "Panasonic Doorphone (viana-ha)",
+    "type": "Doorbell",
+    "interfaces": ["VideoCamera", "Camera", "Intercom", "BinarySensor", "Settings"],
+    "pluginDependencies": ["@scrypted/prebuffer-mixin", "@scrypted/homekit"]
+  },
+  "devDependencies": { "@scrypted/sdk": "0.5.71", "@types/node": "^22" }
+}
