@@ -75,12 +75,9 @@ Scrypted を HA と同じホストで、ホストのネットワークで動か�
 
 Scrypted must run on the same host as HA with host networking; the API listens on `127.0.0.1:7878` only.
 
-```bash
-cd scrypted-plugin
-npm ci
-npx scrypted login <scrypted-host>
-npm run build && npm run scrypted-deploy <scrypted-host>
-```
+Scrypted の管理画面でプラグインを追加し、名前に [`scrypted-panasonic-doorphone`](https://www.npmjs.com/package/scrypted-panasonic-doorphone) を入れます。ソースは `scrypted-plugin/` にあります。
+
+In the Scrypted console, install the plugin [`scrypted-panasonic-doorphone`](https://www.npmjs.com/package/scrypted-panasonic-doorphone) by name. Its source is in `scrypted-plugin/`.
 
 プラグインの設定に、アドオンの設定フォルダの `config.toml` にある `auth_token` を入れます。拡張は HomeKit だけを有効にし、Rebroadcast は外します。
 
