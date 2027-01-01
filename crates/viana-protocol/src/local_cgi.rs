@@ -44,6 +44,8 @@ const DATA_INTERFACE_VER: u32 = 20350;
 /// `deviceKind` of a window or door sensor.
 const KIND_WINDOW_SENSOR: i64 = 4;
 const SET_ARM_ATTEMPTS: u32 = 3;
+/// No new attempt after this: whoever asked may have given up by then.
+const SET_ARM_LIMIT: Duration = Duration::from_secs(15);
 
 /// Waits between confirm polls. The official app starts with the same values.
 const CONFIRM_WAITS_MS: [u64; 7] = [500, 500, 500, 500, 1000, 1000, 2000];
@@ -215,12 +217,15 @@ impl LocalCgiClient {
     }
 
     pub async fn set_arm_mode(&self, our_viana_id: &str, mode: ArmMode) -> Result<(), CgiError> {
+        let started = std::time::Instant::now();
         let mut attempt = 1;
         loop {
             let data = json!({ "armMode": mode as i32 });
             match self.ask(our_viana_id, REQUEST_SET_ARM_MODE, Some(data)).await {
                 Ok(_) => return Ok(()),
-                Err(e) if attempt >= SET_ARM_ATTEMPTS => return Err(e),
+                Err(e) if attempt >= SET_ARM_ATTEMPTS || started.elapsed() >= SET_ARM_LIMIT => {
+                    return Err(e);
+                }
                 Err(e) => warn!("arm mode not set (attempt {attempt}): {e}"),
             }
             attempt += 1;

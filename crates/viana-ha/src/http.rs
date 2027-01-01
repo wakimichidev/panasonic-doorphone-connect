@@ -206,6 +206,9 @@ async fn post_discover(
 
 type ApiError = (StatusCode, String);
 
+/// How long a request may wait for its turn. Together with the retries of
+/// `set_arm_mode` this stays below the 45 s Home Assistant waits for us.
+const TURN_LIMIT: Duration = Duration::from_secs(10);
 /// How often to read the arm mode back after a change.
 const ARM_MODE_CHECKS: u32 = 3;
 
@@ -282,9 +285,9 @@ async fn get_security(
     let (time, offset) = local_clock()
         .await
         .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "no local time".to_string()))?;
-    let lock = state.cgi_lock.clone();
+    let turn = our_turn(&state.cgi_lock, TURN_LIMIT).await?;
     to_the_end(async move {
-        let _one_at_a_time = lock.lock().await;
+        let _turn = turn;
         let arm_mode = client.arm_mode(&id, &time, offset).await.map_err(cgi_error)?;
         let sensors = match query.sensors {
             true => Some(client.window_sensors(&id).await.map_err(cgi_error)?),
@@ -293,6 +296,17 @@ async fn get_security(
         Ok(Json(SecurityView { arm_mode, sensors }))
     })
     .await
+}
+
+/// Wait for the base to be free. Call this before `to_the_end`, so that a
+/// request whose client has left while waiting is never sent.
+async fn our_turn(
+    lock: &Arc<Mutex<()>>,
+    limit: Duration,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> {
+    tokio::time::timeout(limit, lock.clone().lock_owned())
+        .await
+        .map_err(|_| cgi_error(viana_protocol::local_cgi::CgiError::Busy))
 }
 
 /// Run a conversation with the base even if the HTTP client goes away, which
@@ -313,9 +327,9 @@ async fn post_security(
     let (time, offset) = local_clock()
         .await
         .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "no local time".to_string()))?;
-    let lock = state.cgi_lock.clone();
+    let turn = our_turn(&state.cgi_lock, TURN_LIMIT).await?;
     to_the_end(async move {
-        let _one_at_a_time = lock.lock().await;
+        let _turn = turn;
         client.set_arm_mode(&id, req.arm_mode).await.map_err(cgi_error)?;
         // Accepted is not the same as done: believe what the base says now.
         let mut now = None;
@@ -1220,6 +1234,34 @@ mod local_ip_tests {
     fn loopback_listen_is_never_advertised() {
         // None is acceptable on a host without a default route.
         assert!(pick_local_ipv4("127.0.0.1:7878").map_or(true, |ip| !ip.is_loopback()));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_waited_too_long_or_was_abandoned_is_not_sent() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use std::time::Duration;
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let busy = lock.clone().lock_owned().await;
+        let late = super::our_turn(&lock, Duration::from_millis(20)).await;
+        assert_eq!(late.unwrap_err().0, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+
+        let sent = Arc::new(AtomicBool::new(false));
+        let (waiting, flag) = (lock.clone(), sent.clone());
+        let request = async move {
+            let turn = super::our_turn(&waiting, Duration::from_secs(5)).await?;
+            super::to_the_end(async move {
+                let _turn = turn;
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+        };
+        // The client leaves while the request still waits.
+        assert!(tokio::time::timeout(Duration::from_millis(20), request).await.is_err());
+        drop(busy);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!sent.load(Ordering::SeqCst));
+        assert!(super::our_turn(&lock, Duration::from_millis(20)).await.is_ok());
     }
 
     #[tokio::test]
