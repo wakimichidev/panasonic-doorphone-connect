@@ -58,11 +58,9 @@ pub const REGISTER_EXPIRES_SECS: u32 = 30;
 ///                ef be 84
 pub const PANASONIC_USER_AGENT: &str = "Panasonic_\u{ff84}\u{ff9e}\u{ff71}\u{ff8e}\u{ff9d}\u{ff7a}\u{ff88}\u{ff78}\u{ff84}/6.7";
 
-/// Name= field the legitimate Galaxy puts in the SIP MESSAGE body. This
-/// shows up on the base's handset list and almost certainly in
-/// Panasonic's per-device cloud telemetry. Keep it as the Galaxy
-/// device model so we look like a real handset; the user's
-/// human-friendly display_name is HA-internal only.
+/// Name= field the legitimate Galaxy puts in the SIP MESSAGE body. The pair
+/// flow sends the user's display name instead, and the base shows that one in
+/// its handset list.
 pub const SIP_HANDSET_NAME: &str = "SM-G986B";
 
 /// Per-call state the caller (the daemon's pair flow) keeps so

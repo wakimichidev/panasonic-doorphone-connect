@@ -27,21 +27,31 @@ A ring is never answered automatically, so the base and the other handsets keep 
 
 **確認した機種 / Tested on:** VL-SWH705KS（この fork で確認したのはこの 1 機種だけ / the only model tested with this fork）
 
+この機種では、ログインパスワードなしで登録できました。ほかの機種で試したら、結果を Issue で教えてください。公式アプリが「ドアホンコネクトS」の機種は方式が違うため、対象外の見込みです。
+
+This model registers without the login password. If you try another model, please report the result in an issue. Models that use the "Doorphone Connect S" app work differently and are not expected to work.
+
 ### アドオンでの入れ方 / Install as an app
 
 1. HA のアドオンストアの「リポジトリ」に `https://github.com/wakimichidev/panasonic-doorphone-connect` を足し、「Panasonic Doorphone Bridge (unofficial)」を入れる。HA の機器の中でビルドするので時間がかかる
 2. 端末の身分（`kiki.dat` ほか）が無ければ、アドオンの設定で `create_identity` を有効にする。登録のときに、パナソニックのクラウドへ発行を 1 回要求する。既定は無効で、身分が無ければ起動しない
 3. アドオンを起動する
 4. HACS の「カスタムリポジトリ」に同じ URL を種類「統合」で足し、「Panasonic Doorphone Connect (unofficial)」をダウンロードして HA を再起動する（HACS を使わないなら `custom_components/panasonic_doorphone_connect` を `<config>/custom_components/` に写す）
-5. 親機で「スマートフォンの登録」の画面を出し、HA で「Doorphone Connect (Unofficial)」を追加して、親機のログインパスワードを入れる
+5. HA で「Doorphone Connect (Unofficial)」を追加し、親機で「スマートフォンの登録」の画面を出す。ログインパスワードは、まず空欄のまま進める。登録できなければ、スマートフォンのアプリで決めたものを入れる
 6. 登録が済んだら、アドオンを再起動する
 
 1. Add `https://github.com/wakimichidev/panasonic-doorphone-connect` to the app store repositories and install "Panasonic Doorphone Bridge (unofficial)". It is built on your HA machine, so it takes a while.
 2. If you have no identity files, turn on `create_identity`. One identity is requested from Panasonic's cloud when you pair. It is off by default, and the app refuses to start without an identity.
 3. Start the app.
 4. In HACS, add the same URL as a custom repository of type "Integration", download "Panasonic Doorphone Connect (unofficial)" and restart HA. Without HACS, copy `custom_components/panasonic_doorphone_connect` to `<config>/custom_components/`.
-5. Open the smartphone registration screen on the base, add "Doorphone Connect (Unofficial)" in HA, and enter the base's login password.
+5. Add "Doorphone Connect (Unofficial)" in HA and open the smartphone registration screen on the base. Leave the login password empty first. If registration fails, enter the one made up in Panasonic's phone app.
 6. Restart the app once pairing is done.
+
+### 呼び鈴の録画 / Recording rings
+
+アドオンの設定で `record_rings` を有効にすると、呼び鈴が鳴ってから応答するか鳴り終わるまでの映像を、MP4 と静止画で HA の「メディア」の `doorphone` フォルダに残します。既定は無効です。新しいものから `record_keep` 件（既定 30）を残し、古いものは消します。音声は入りません。カメラを見ている途中に鳴った分は録画されません。
+
+Turn on `record_rings` in the app options to keep the picture from the ring until someone answers or the ring ends, as MP4 and JPEG, in the `doorphone` folder of HA's media. It is off by default. The newest `record_keep` clips (30 by default) are kept. There is no sound, and a ring that arrives while a camera is open is not recorded.
 
 ### カード / Card
 
@@ -184,8 +194,8 @@ sudo systemctl enable --now viana-ha
 # <config>/.viana-ha-discovery.json
 # { "daemon_url": "http://127.0.0.1:7878", "auth_token": "<token>" }
 
-# 4. HA で「Doorphone Connect (Unofficial)」を追加し、親機のログインパスワードを入れ、
-#    親機のペアボタンを押す
+# 4. HA で「Doorphone Connect (Unofficial)」を追加し、親機でスマートフォンの登録の画面を出す
+#    （ログインパスワードは、まず空欄）
 ```
 
 ```bash
@@ -206,8 +216,8 @@ sudo systemctl enable --now viana-ha
 # <config>/.viana-ha-discovery.json
 # { "daemon_url": "http://127.0.0.1:7878", "auth_token": "<token>" }
 
-# 4. Add “Doorphone Connect (Unofficial)” in HA, enter the base login
-#    password, press the pair button on the base
+# 4. Add “Doorphone Connect (Unofficial)” in HA and open the smartphone
+#    registration screen on the base (leave the login password empty first)
 ```
 
 自動化の例は [`custom_components/panasonic_doorphone_connect/AUTOMATIONS.md`](custom_components/panasonic_doorphone_connect/AUTOMATIONS.md) です。

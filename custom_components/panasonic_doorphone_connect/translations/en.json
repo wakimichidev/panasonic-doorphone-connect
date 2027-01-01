@@ -3,25 +3,25 @@
     "step": {
       "credentials": {
         "title": "Found your Panasonic doorphone",
-        "description": "Detected base unit `{base_model}` at `{base_ip}` (MAC `{base_mac}`).\n\nEnter the **base login password** you set on the base unit's own menu (Menu → Settings → Network → Base login password).\n\nYou'll press the pair button on the base on the next screen.",
+        "description": "Detected base unit `{base_model}` at `{base_ip}` (MAC `{base_mac}`).\n\n**Leave the password empty first.** If registration fails, come back here and enter the login password you made up in Panasonic's phone app.",
         "data": {
-          "base_login_password": "Base login password",
-          "display_name": "Display name"
+          "display_name": "Name",
+          "base_login_password": "Login password (optional)"
         },
         "data_description": {
-          "base_login_password": "The password you set on the base unit itself, NOT your VIANA / cloud password.",
-          "display_name": "How this doorphone shows up in HA. Becomes the prefix on entity names."
+          "display_name": "Shown in the base's list of smartphones, and used as the device name in Home Assistant.",
+          "base_login_password": "Made up in Panasonic's phone app when the first phone was registered (8 to 16 letters and digits). It is not set on the base, and not your router's or a cloud password. Do not guess: repeated wrong passwords may lock registration for a while."
         }
       },
       "pair": {
-        "title": "Press the pair button on your doorphone",
-        "description": "Walk to your Panasonic base unit and **press and hold the pair confirmation button** until it enters pair mode (you'll usually hear a tone or see a flashing light).\n\nWhen you've pressed it, click Submit below — Home Assistant will negotiate with the base for up to a minute."
+        "title": "Open the registration screen on the base",
+        "description": "On the base unit, open the screen that **registers a smartphone** and leave it open.\n\nThen click Submit. Home Assistant waits for the base for up to a minute."
       }
     },
     "error": {
-      "pair_failed": "Pairing failed unexpectedly. Check the daemon log: `docker logs viana-ha` (or `journalctl -u viana-ha`).",
-      "pair_timeout": "Didn't see the pair button get pressed in time. Try again — give yourself enough time to walk to the base.",
-      "wrong_password": "The base login password was rejected. Double-check the value you set on the base's own menu.",
+      "pair_failed": "Registration failed. Delete the entry this attempt may have left in the base's list of smartphones, then try again. If you left the password empty, enter the one from Panasonic's phone app. The add-on log has the details.",
+      "pair_timeout": "The base was not ready in time. Open the smartphone registration screen on the base, then try again.",
+      "wrong_password": "The base did not accept the login password. Delete the entry this attempt may have left in the base's list of smartphones, then try again with the password empty, or check the one in Panasonic's phone app.",
       "no_base_on_lan": "No Panasonic base answered on this network. Make sure the base is powered, on the same LAN, and in pair mode."
     },
     "abort": {
