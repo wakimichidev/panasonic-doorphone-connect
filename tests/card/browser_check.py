@@ -29,5 +29,6 @@ with sync_playwright() as p:
     g=page(); g.evaluate("navigator.mediaDevices.getUserMedia=async()=>{throw Object.assign(new Error,{name:'NotAllowedError'})}; ring(true)"); btn("応答して話す").click(); g.wait_for_timeout(200)
     check("マイク拒否なら応答しない", not any("talk" in str(x) for x in g.evaluate("log")), g.locator(".msg").inner_text())
     g=page(); g.evaluate("ring(true)"); btn("応答して話す").click(); g.wait_for_timeout(300); g.evaluate("card.remove()"); g.wait_for_timeout(100); check("画面を離れたら切る", any(x[0]=="unsub" and "talk" in x[1] for x in g.evaluate("log")))
+    g=page(); g.evaluate("card._infoAt=0; rename()"); g.wait_for_timeout(200); btn("3 番").click(); g.wait_for_timeout(200); check("名前が変わったら読み直す", g.evaluate("card._info.entities.door_select")=="select.new" and "3 番" in st(), st()); check("エラーなし", not g.errs, str(g.errs))
     b.close()
 print("ALL OK" if ok else "FAILED")

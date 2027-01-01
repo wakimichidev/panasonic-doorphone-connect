@@ -8,6 +8,7 @@ const DOMAIN = "panasonic_doorphone_connect";
 export const RATE = 8000;
 export const MIC_FRAME = 320; // 40 ms
 const VIEW_LIMIT_MS = 180000;
+const INFO_RETRY_MS = 10000;
 const RING_COOLDOWN_MS = 60000;
 
 /** Averages blocks of input samples down to 8 kHz s16 frames. */
@@ -122,7 +123,7 @@ export class DoorphoneCard extends (globalThis.HTMLElement ?? class {}) {
     const first = !this._hass;
     this._hass = hass;
     if (this._video) this._video.hass = hass;
-    if (first) this._loadInfo();
+    if (first || this._stale()) this._loadInfo();
     this._sync();
   }
 
@@ -135,14 +136,25 @@ export class DoorphoneCard extends (globalThis.HTMLElement ?? class {}) {
     this._closeAll();
   }
 
+  /** The names are gone: the doorphone was added again or an entity renamed. */
+  _stale() {
+    return (
+      !!this._info &&
+      this._talk === "idle" &&
+      Date.now() - this._infoAt > INFO_RETRY_MS &&
+      ["camera", "ring", "door_select"].some((key) => !this._state(key))
+    );
+  }
+
   async _loadInfo() {
+    this._infoAt = Date.now();
     try {
       this._info = await this._hass.callWS({ type: `${DOMAIN}/info` });
       this._setMessage("");
       this._sync();
     } catch (err) {
       this._setMessage("ドアホンの情報を読めません。統合が動いているか確かめてください。");
-      setTimeout(() => this._loadInfo(), 10000);
+      setTimeout(() => this._loadInfo(), INFO_RETRY_MS);
     }
   }
 
