@@ -56,7 +56,7 @@
 
 [![統合を HACS で開く](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wakimichidev&repository=panasonic-doorphone-connect&category=integration)
 
-1. ボタンを押すか、HACS で **Panasonic Doorphone Connect (unofficial)** を探します。
+1. ボタンを押すか、HACS で **Panasonic Doorphone Connect (unofficial)** を探します。検索で出てこないときは、HACS → 右上の ⋮ → **カスタムリポジトリ** で `https://github.com/wakimichidev/panasonic-doorphone-connect` を種類 **統合(Integration)** として足します。
 2. ダウンロードし、HA を再起動します。HACS を使わないなら、`custom_components/panasonic_doorphone_connect` を HA の `custom_components` に写します。
 3. 「設定」→「デバイスとサービス」で **Doorphone Connect (Unofficial)** を追加します。ログインパスワードは、まず空欄のまま進めます。
 4. 親機でスマートフォンを登録する画面を出してから、送信を押します。
