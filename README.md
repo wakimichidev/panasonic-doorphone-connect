@@ -93,9 +93,9 @@ Put the `auth_token` from `config.toml` in the app's config folder into the plug
 
 ## 現状 / Status
 
-自宅の VL-MWD505 向けに稼働中ですが、HACS 向けに磨いたパッケージでも、誰の環境でもそのまま動くサポート付き製品でもありません（無保証・現状有姿）。2026 年 12 月に長期稼働向けの安定化修正（WSS 再接続時の ELB パーティション再取得、起動時 LAN 探索による親機 DHCP IP 追従、WSS 切断時のモニタ終了処理修正）を反映しました。
+上流では作者の VL-MWD505 で稼働中です。誰の環境でもそのまま動くサポート付き製品ではありません（無保証・現状有姿）。2026 年 12 月に長期稼働向けの安定化修正（WSS 再接続時の ELB パーティション再取得、起動時 LAN 探索による親機 DHCP IP 追従、WSS 切断時のモニタ終了処理修正）を反映しました。
 
-Actively running against a VL-MWD505, but still not a HACS-ready package or supported drop-in install (provided as-is). Updated in December 2026 with long-running reliability fixes: refreshing the ELB kick WSS partition on reconnect, auto-discovering the base's LAN IP via `tgdect` on startup when its DHCP lease moves, and cleanly tearing down active monitor tasks on WSS disconnect.
+Upstream is running against the author's VL-MWD505. It is not a supported drop-in product (provided as-is). Updated in December 2026 with long-running reliability fixes: refreshing the ELB kick WSS partition on reconnect, auto-discovering the base's LAN IP via `tgdect` on startup when its DHCP lease moves, and cleanly tearing down active monitor tasks on WSS disconnect.
 
 ## これは何か / What this is
 

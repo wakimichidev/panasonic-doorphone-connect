@@ -26,8 +26,8 @@
     },
     "abort": {
       "already_configured": "This doorphone is already set up.",
-      "daemon_missing": "The viana-ha daemon discovery file isn't in place yet. Wait for the deploy workflow to finish, then try again.",
-      "daemon_unreachable": "Couldn't reach the viana-ha daemon. Check that the `viana-ha` container/service is running.",
+      "daemon_missing": "The doorphone app (or viana-ha daemon) was not found. Start the \"Panasonic Doorphone Bridge\" app first, then try again. Without the app, put `.viana-ha-discovery.json` into your config folder.",
+      "daemon_unreachable": "The app (or viana-ha daemon) cannot be reached. Check that it is running and look at its log.",
       "no_base_on_lan": "No Panasonic base answered on this LAN. Make sure your doorphone base is powered and reachable from Home Assistant."
     }
   }

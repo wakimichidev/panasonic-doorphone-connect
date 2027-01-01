@@ -26,8 +26,8 @@
     },
     "abort": {
       "already_configured": "このドアホンはすでに設定済みです。",
-      "daemon_missing": "viana-ha デーモンの発見ファイルがまだありません。デーモンを起動し、`<config>/.viana-ha-discovery.json` を置いてからやり直してください。",
-      "daemon_unreachable": "viana-ha デーモンに届きません。`viana-ha` サービスが動いているか確認してください。",
+      "daemon_missing": "ドアホンのアドオン（または viana-ha デーモン）が見つかりません。先に「Panasonic Doorphone Bridge」のアドオンを起動してから、やり直してください。アドオンを使わない場合は、`<config>/.viana-ha-discovery.json` を置きます。",
+      "daemon_unreachable": "アドオン（または viana-ha デーモン）に届きません。アドオンが動いているか、ログにエラーがないかを確かめてください。",
       "no_base_on_lan": "この LAN でパナソニック親機が応答しませんでした。電源と到達性を確認してください。"
     }
   }
