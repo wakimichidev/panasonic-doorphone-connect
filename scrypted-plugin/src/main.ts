@@ -227,8 +227,8 @@ class Doorphone extends ScryptedDeviceBase implements VideoCamera, Camera, Inter
     // --- settings ---
     async getSettings(): Promise<Setting[]> {
         return [
-            { key: 'url', title: 'viana-ha の URL', value: this.base },
-            { key: 'token', title: 'viana-ha のトークン', type: 'password', value: this.storage.getItem('token') || '' },
+            { key: 'url', title: 'アドオンの URL / Bridge URL', value: this.base },
+            { key: 'token', title: 'アドオンのトークン / Bridge token (auth_token)', type: 'password', value: this.storage.getItem('token') || '' },
         ];
     }
 

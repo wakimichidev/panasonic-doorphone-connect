@@ -1,17 +1,49 @@
 {
-  "name": "@local/viana-doorphone",
-  "version": "0.0.1",
-  "private": true,
+  "name": "scrypted-panasonic-doorphone",
+  "version": "0.1.0",
+  "description": "Panasonic Doorphone Connect as a HomeKit doorbell in Scrypted. Needs the viana-ha bridge. Unofficial.",
+  "license": "MIT",
+  "author": "wakimichidev",
+  "homepage": "https://github.com/wakimichidev/panasonic-doorphone-connect/tree/main/scrypted-plugin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wakimichidev/panasonic-doorphone-connect.git",
+    "directory": "scrypted-plugin"
+  },
+  "bugs": "https://github.com/wakimichidev/panasonic-doorphone-connect/issues",
+  "keywords": [
+    "scrypted",
+    "plugin",
+    "panasonic",
+    "doorphone",
+    "doorbell",
+    "homekit"
+  ],
+  "files": [
+    "dist/plugin.zip"
+  ],
   "scripts": {
     "build": "scrypted-webpack",
     "scrypted-deploy": "scrypted-deploy",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "prepublishOnly": "NODE_ENV=production scrypted-webpack"
   },
   "scrypted": {
-    "name": "Panasonic Doorphone (viana-ha)",
+    "name": "Panasonic Doorphone (unofficial)",
     "type": "Doorbell",
-    "interfaces": ["VideoCamera", "Camera", "Intercom", "BinarySensor", "Settings"],
-    "pluginDependencies": ["@scrypted/prebuffer-mixin", "@scrypted/homekit"]
+    "interfaces": [
+      "VideoCamera",
+      "Camera",
+      "Intercom",
+      "BinarySensor",
+      "Settings"
+    ],
+    "pluginDependencies": [
+      "@scrypted/homekit"
+    ]
   },
-  "devDependencies": { "@scrypted/sdk": "0.5.71", "@types/node": "^22" }
+  "devDependencies": {
+    "@scrypted/sdk": "0.5.71",
+    "@types/node": "^22"
+  }
 }
