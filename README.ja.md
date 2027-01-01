@@ -3,7 +3,7 @@
 [English](README.md) | **日本語**
 
 [![Validate](https://github.com/wakimichidev/panasonic-doorphone-connect/actions/workflows/validate.yml/badge.svg)](https://github.com/wakimichidev/panasonic-doorphone-connect/actions/workflows/validate.yml)
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz/)
 [![npm](https://img.shields.io/npm/v/scrypted-panasonic-doorphone?label=Scrypted%20plugin)](https://www.npmjs.com/package/scrypted-panasonic-doorphone)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -56,8 +56,8 @@
 
 [![統合を HACS で開く](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wakimichidev&repository=panasonic-doorphone-connect&category=integration)
 
-1. ボタンを押すか、HACS の「カスタムリポジトリ」に同じ URL を種類「統合」で足します。
-2. **Panasonic Doorphone Connect (unofficial)** をダウンロードし、HA を再起動します。HACS を使わないなら、`custom_components/panasonic_doorphone_connect` を HA の `custom_components` に写します。
+1. ボタンを押すか、HACS で **Panasonic Doorphone Connect (unofficial)** を探します。
+2. ダウンロードし、HA を再起動します。HACS を使わないなら、`custom_components/panasonic_doorphone_connect` を HA の `custom_components` に写します。
 3. 「設定」→「デバイスとサービス」で **Doorphone Connect (Unofficial)** を追加します。ログインパスワードは、まず空欄のまま進めます。
 4. 親機でスマートフォンを登録する画面を出してから、送信を押します。
 5. 登録が済んだら、**アドオンを再起動します**。

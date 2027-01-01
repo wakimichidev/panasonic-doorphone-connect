@@ -3,7 +3,7 @@
 **English** | [日本語](README.ja.md)
 
 [![Validate](https://github.com/wakimichidev/panasonic-doorphone-connect/actions/workflows/validate.yml/badge.svg)](https://github.com/wakimichidev/panasonic-doorphone-connect/actions/workflows/validate.yml)
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz/)
 [![npm](https://img.shields.io/npm/v/scrypted-panasonic-doorphone?label=Scrypted%20plugin)](https://www.npmjs.com/package/scrypted-panasonic-doorphone)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -56,8 +56,8 @@ You need **two parts from this repository**: the app that talks to the base, and
 
 [![Open the integration in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wakimichidev&repository=panasonic-doorphone-connect&category=integration)
 
-1. Press the button, or add the same URL to HACS as a custom repository of type "Integration".
-2. Download **Panasonic Doorphone Connect (unofficial)** and restart Home Assistant. Without HACS, copy `custom_components/panasonic_doorphone_connect` into your `custom_components` folder.
+1. Press the button, or search HACS for **Panasonic Doorphone Connect (unofficial)**.
+2. Download it and restart Home Assistant. Without HACS, copy `custom_components/panasonic_doorphone_connect` into your `custom_components` folder.
 3. Add **Doorphone Connect (Unofficial)** under Settings → Devices & services. Leave the login password empty first.
 4. Open the smartphone registration screen on the base, then press Submit.
 5. When it is registered, **restart the app**.
