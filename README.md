@@ -62,7 +62,7 @@ Turn on `record_rings` in the app options to keep the picture from the ring unti
 ```yaml
 type: custom:doorphone-card
 title: ドアホン            # 任意 / optional
-doors: [門, 玄関, 勝手口]  # 任意 / optional
+doors: [カメラA, カメラB, カメラC]  # 任意 / optional
 ```
 
 マイクは、https で開いた HA か HA のアプリでだけ使えます。親機につなげるカメラは同時に 1 台です。
