@@ -49,7 +49,7 @@ def build_device_info(entry: ConfigEntry) -> DeviceInfo:
         identifiers={(DOMAIN, entry.entry_id)},
         name=name,
         manufacturer="Panasonic",
-        model="VL-MWD (via unofficial Doorphone Connect bridge)",
+        model="Doorphone Connect base (unofficial bridge)",
     )
 
 _LOGGER = logging.getLogger(__name__)
