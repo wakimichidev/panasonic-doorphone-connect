@@ -19,6 +19,8 @@ from .daemon import DaemonBusy, DaemonClient, DaemonError
 
 _LOGGER = logging.getLogger(__name__)
 POLL_INTERVAL = timedelta(seconds=30)
+# How many polls in a row may find the base busy before the old state is dropped.
+MAX_BUSY = 2
 
 
 class SecurityCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -33,17 +35,20 @@ class SecurityCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=POLL_INTERVAL,
         )
         self.client = client
+        self._busy = 0
         self._with_sensors = entry.options.get(CONF_WINDOW_SENSORS, False)
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
             answer = await self.client.get_security(sensors=self._with_sensors)
         except DaemonBusy as err:
-            if self.data is None:
+            self._busy += 1
+            if self.data is None or self._busy > MAX_BUSY:
                 raise UpdateFailed(str(err)) from err
             return self.data
         except (DaemonError, aiohttp.ClientError, TimeoutError) as err:
             raise UpdateFailed(str(err)) from err
+        self._busy = 0
         sensors = answer.get("sensors") or []
         return {
             "arm_mode": answer["arm_mode"],

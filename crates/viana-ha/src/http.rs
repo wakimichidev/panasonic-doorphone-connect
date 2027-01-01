@@ -206,6 +206,9 @@ async fn post_discover(
 
 type ApiError = (StatusCode, String);
 
+/// How often to read the arm mode back after a change.
+const ARM_MODE_CHECKS: u32 = 3;
+
 #[derive(Deserialize)]
 struct SecurityQuery {
     #[serde(default)]
@@ -279,13 +282,27 @@ async fn get_security(
     let (time, offset) = local_clock()
         .await
         .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "no local time".to_string()))?;
-    let _one_at_a_time = state.cgi_lock.lock().await;
-    let arm_mode = client.arm_mode(&id, &time, offset).await.map_err(cgi_error)?;
-    let sensors = match query.sensors {
-        true => Some(client.window_sensors(&id).await.map_err(cgi_error)?),
-        false => None,
-    };
-    Ok(Json(SecurityView { arm_mode, sensors }))
+    let lock = state.cgi_lock.clone();
+    to_the_end(async move {
+        let _one_at_a_time = lock.lock().await;
+        let arm_mode = client.arm_mode(&id, &time, offset).await.map_err(cgi_error)?;
+        let sensors = match query.sensors {
+            true => Some(client.window_sensors(&id).await.map_err(cgi_error)?),
+            false => None,
+        };
+        Ok(Json(SecurityView { arm_mode, sensors }))
+    })
+    .await
+}
+
+/// Run a conversation with the base even if the HTTP client goes away, which
+/// would otherwise drop it half way and leave the base in its settings mode.
+async fn to_the_end<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(work)
+        .await
+        .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))
 }
 
 async fn post_security(
@@ -293,10 +310,27 @@ async fn post_security(
     Json(req): Json<SecurityRequest>,
 ) -> Result<StatusCode, ApiError> {
     let (client, id) = base_cgi(&state).await?;
-    let _one_at_a_time = state.cgi_lock.lock().await;
-    client.set_arm_mode(&id, req.arm_mode).await.map_err(cgi_error)?;
-    info!(arm_mode = ?req.arm_mode, "arm mode set");
-    Ok(StatusCode::NO_CONTENT)
+    let (time, offset) = local_clock()
+        .await
+        .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "no local time".to_string()))?;
+    let lock = state.cgi_lock.clone();
+    to_the_end(async move {
+        let _one_at_a_time = lock.lock().await;
+        client.set_arm_mode(&id, req.arm_mode).await.map_err(cgi_error)?;
+        // Accepted is not the same as done: believe what the base says now.
+        let mut now = None;
+        for _ in 0..ARM_MODE_CHECKS {
+            now = client.arm_mode(&id, &time, offset).await.ok();
+            if now == Some(req.arm_mode) {
+                info!(arm_mode = ?req.arm_mode, "arm mode set");
+                return Ok(StatusCode::NO_CONTENT);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        warn!(wanted = ?req.arm_mode, ?now, "arm mode not confirmed by the base");
+        Err((StatusCode::BAD_GATEWAY, "the base did not confirm the new arm mode".to_string()))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -1186,6 +1220,19 @@ mod local_ip_tests {
     fn loopback_listen_is_never_advertised() {
         // None is acceptable on a host without a default route.
         assert!(pick_local_ipv4("127.0.0.1:7878").map_or(true, |ip| !ip.is_loopback()));
+    }
+
+    #[tokio::test]
+    async fn a_conversation_goes_on_when_the_client_leaves() {
+        use std::time::Duration;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let call = super::to_the_end(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            tx.send(()).unwrap();
+            Ok(())
+        });
+        assert!(tokio::time::timeout(Duration::from_millis(20), call).await.is_err());
+        tokio::time::timeout(Duration::from_secs(2), rx).await.unwrap().unwrap();
     }
 
     #[test]

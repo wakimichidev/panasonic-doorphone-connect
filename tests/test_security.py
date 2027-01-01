@@ -55,6 +55,19 @@ async def test_a_failed_change_is_reported_and_not_shown(hass, entry, daemon) ->
     assert hass.states.get(alarm).state == "disarmed"
 
 
+async def test_an_old_state_is_not_kept_for_long(hass, entry, daemon) -> None:
+    await turn_on(hass, entry, daemon, alarm=True)
+    alarm = entity(hass, entry, "alarm")
+    security = hass.data[DOMAIN][entry.entry_id].security
+    daemon.security_status = 503
+    for state in ("disarmed", "disarmed", "unavailable"):
+        await security.async_refresh()
+        assert hass.states.get(alarm).state == state
+    daemon.security_status = 200
+    await security.async_refresh()
+    assert hass.states.get(alarm).state == "disarmed"
+
+
 async def test_window_sensors(hass, entry, daemon) -> None:
     await turn_on(hass, entry, daemon, window_sensors=True)
     assert not hass.states.async_entity_ids("alarm_control_panel")

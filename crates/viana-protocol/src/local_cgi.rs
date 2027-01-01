@@ -186,10 +186,12 @@ impl LocalCgiClient {
     ) -> Result<serde_json::Value, CgiError> {
         let sipnum = format!("{}@{our_viana_id}", self.synthetic_mac);
         let answer = self.call(&sipnum, code, data).await?;
-        match result_of(&answer) {
-            0 => Ok(answer),
-            RESULT_BUSY => Err(CgiError::Busy),
-            result => Err(CgiError::Refused { code, result }),
+        // An answer without a result must not pass for a success.
+        match answer.get("result").and_then(|r| r.as_i64()).map(|r| r as i32) {
+            Some(0) => Ok(answer),
+            Some(RESULT_BUSY) => Err(CgiError::Busy),
+            Some(result) => Err(CgiError::Refused { code, result }),
+            None => Err(CgiError::Unexpected(code)),
         }
     }
 
@@ -227,11 +229,17 @@ impl LocalCgiClient {
     }
 
     /// The registered window and door sensors. The base hands the list out only
-    /// inside a settings session, which must be closed again in any case.
+    /// inside a settings session, which must be closed again in any case: do not
+    /// drop this future half way.
     pub async fn window_sensors(&self, our_viana_id: &str) -> Result<Vec<WindowSensor>, CgiError> {
         let session = Some(json!({ "kindSetup": 1 }));
-        self.ask(our_viana_id, REQUEST_SETUP_START, session.clone()).await?;
-        let list = self.ask(our_viana_id, REQUEST_SENSOR_LIST, None).await;
+        let list = match self.ask(our_viana_id, REQUEST_SETUP_START, session.clone()).await {
+            Ok(_) => self.ask(our_viana_id, REQUEST_SENSOR_LIST, None).await,
+            // Somebody else's session: not ours to close.
+            Err(CgiError::Busy) => return Err(CgiError::Busy),
+            // It may have started all the same.
+            Err(e) => Err(e),
+        };
         if let Err(e) = self.ask(our_viana_id, REQUEST_SETUP_END, session).await {
             warn!("the settings session was not closed: {e}");
         }
@@ -468,6 +476,22 @@ mod tests {
         let (c, _) = base(vec![json!({ "result": 100 }), ack(), odd]).await;
         assert!(matches!(c.arm_mode(US, "t", 540).await, Err(CgiError::Busy)));
         assert!(matches!(c.arm_mode(US, "t", 540).await, Err(CgiError::Unexpected(105))));
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_result_is_not_a_success() {
+        let (c, _) = base(vec![ack(), json!({ "detail": "" })]).await;
+        assert!(matches!(c.ask(US, 202, None).await, Err(CgiError::Unexpected(202))));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_may_have_started_is_closed_but_not_someone_elses() {
+        let (c, seen) = base(vec![ack(), json!({ "result": 7 }), ack(), ack(), json!({ "result": 100 })]).await;
+        assert!(c.window_sensors(US).await.is_err());
+        assert!(matches!(c.window_sensors(US).await, Err(CgiError::Busy)));
+        let asked: Vec<u64> =
+            codes(&seen).into_iter().filter(|(p, _)| p == "request.cgi").map(|(_, c)| c).collect();
+        assert_eq!(asked, [5, 6, 5]);
     }
 
     #[tokio::test]
