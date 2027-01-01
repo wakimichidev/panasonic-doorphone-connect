@@ -30,21 +30,5 @@
       "daemon_unreachable": "Couldn't reach the viana-ha daemon. Check that the `viana-ha` container/service is running.",
       "no_base_on_lan": "No Panasonic base answered on this LAN. Make sure your doorphone base is powered and reachable from Home Assistant."
     }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Alarm and window sensors",
-        "description": "Not yet confirmed on every model. Do not rely on this as your only protection.",
-        "data": {
-          "alarm": "Control the base's alarm",
-          "window_sensors": "Show the window and door sensors"
-        },
-        "data_description": {
-          "alarm": "Anyone who can use this Home Assistant can then arm and disarm the base.",
-          "window_sensors": "Reads the list every 30 seconds. The base is in its settings mode for a moment each time."
-        }
-      }
-    }
   }
 }

@@ -49,8 +49,6 @@ pub struct ApiState {
     /// mic input (`/control/answer`, `/stream/audio/in`,
     /// `/control/hangup`). See `crate::media_hub`.
     pub media_hub: Arc<crate::media_hub::MediaHub>,
-    /// The base handles one CGI conversation at a time.
-    pub cgi_lock: Arc<Mutex<()>>,
 }
 
 pub async fn serve(state: ApiState) -> anyhow::Result<()> {
@@ -67,7 +65,6 @@ pub async fn serve(state: ApiState) -> anyhow::Result<()> {
         .route("/state", get(get_state))
         .route("/discover", post(post_discover))
         .route("/pair", post(post_pair))
-        .route("/security", get(get_security).post(post_security))
         .route("/monitor", post(post_monitor).delete(delete_monitor))
         .route("/events", get(get_events))
         // Phase 2/3: live inbound stream from the base — H264 video
@@ -202,149 +199,6 @@ async fn post_discover(
         })),
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("discover: {e}"))),
     }
-}
-
-type ApiError = (StatusCode, String);
-
-/// How long a request may wait for its turn. Together with the retries of
-/// `set_arm_mode` this stays below the 45 s Home Assistant waits for us.
-const TURN_LIMIT: Duration = Duration::from_secs(10);
-/// How often to read the arm mode back after a change.
-const ARM_MODE_CHECKS: u32 = 3;
-
-#[derive(Deserialize)]
-struct SecurityQuery {
-    #[serde(default)]
-    sensors: bool,
-}
-
-#[derive(Serialize)]
-struct SecurityView {
-    arm_mode: viana_protocol::local_cgi::ArmMode,
-    /// Only when asked for: reading the list puts the base in its settings mode
-    /// for a moment.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sensors: Option<Vec<viana_protocol::local_cgi::WindowSensor>>,
-}
-
-#[derive(Deserialize)]
-struct SecurityRequest {
-    arm_mode: viana_protocol::local_cgi::ArmMode,
-}
-
-/// The CGI client for the paired base, and the id we sign with.
-async fn base_cgi(
-    state: &ApiState,
-) -> Result<(viana_protocol::local_cgi::LocalCgiClient, String), ApiError> {
-    let not_paired = || (StatusCode::CONFLICT, "not paired yet".to_string());
-    let (ip, mac, kiki_path) = {
-        let cfg = state.config.lock().await;
-        let base = cfg.base.as_ref().ok_or_else(not_paired)?;
-        let ip = base.lan_ip.as_ref().and_then(|ip| ip.parse().ok()).ok_or_else(not_paired)?;
-        let mac = base.synthetic_mac.clone().ok_or_else(not_paired)?;
-        (ip, mac, cfg.identity.kiki_path.clone())
-    };
-    let fail = |e: String| (StatusCode::INTERNAL_SERVER_ERROR, e);
-    let id = crate::identity::load_disp_id(&kiki_path).await.map_err(|e| fail(format!("identity: {e:#}")))?;
-    let client = viana_protocol::local_cgi::LocalCgiClient::new(ip, mac).map_err(|e| fail(e.to_string()))?;
-    Ok((client, id))
-}
-
-fn cgi_error(e: viana_protocol::local_cgi::CgiError) -> ApiError {
-    let status = match e {
-        viana_protocol::local_cgi::CgiError::Busy => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::BAD_GATEWAY,
-    };
-    (status, e.to_string())
-}
-
-/// Minutes east of UTC from `+0900`.
-fn offset_minutes(offset: &str) -> Option<i32> {
-    let (sign, digits) = match offset.split_at_checked(1)? {
-        ("+", d) => (1, d),
-        ("-", d) => (-1, d),
-        _ => return None,
-    };
-    let (hours, minutes) = digits.split_at_checked(2)?;
-    Some(sign * (hours.parse::<i32>().ok()? * 60 + minutes.parse::<i32>().ok()?))
-}
-
-/// Local time and offset; the Supervisor sets TZ.
-async fn local_clock() -> Option<(String, i32)> {
-    let out = tokio::process::Command::new("date").arg("+%Y-%m-%d %H:%M:%S %z").output().await.ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    let (time, offset) = text.trim().rsplit_once(' ')?;
-    Some((time.to_string(), offset_minutes(offset)?))
-}
-
-async fn get_security(
-    State(state): State<ApiState>,
-    axum::extract::Query(query): axum::extract::Query<SecurityQuery>,
-) -> Result<Json<SecurityView>, ApiError> {
-    let (client, id) = base_cgi(&state).await?;
-    let (time, offset) = local_clock()
-        .await
-        .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "no local time".to_string()))?;
-    let turn = our_turn(&state.cgi_lock, TURN_LIMIT).await?;
-    to_the_end(async move {
-        let _turn = turn;
-        let arm_mode = client.arm_mode(&id, &time, offset).await.map_err(cgi_error)?;
-        let sensors = match query.sensors {
-            true => Some(client.window_sensors(&id).await.map_err(cgi_error)?),
-            false => None,
-        };
-        Ok(Json(SecurityView { arm_mode, sensors }))
-    })
-    .await
-}
-
-/// Wait for the base to be free. Call this before `to_the_end`, so that a
-/// request whose client has left while waiting is never sent.
-async fn our_turn(
-    lock: &Arc<Mutex<()>>,
-    limit: Duration,
-) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> {
-    tokio::time::timeout(limit, lock.clone().lock_owned())
-        .await
-        .map_err(|_| cgi_error(viana_protocol::local_cgi::CgiError::Busy))
-}
-
-/// Run a conversation with the base even if the HTTP client goes away, which
-/// would otherwise drop it half way and leave the base in its settings mode.
-async fn to_the_end<T: Send + 'static>(
-    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
-) -> Result<T, ApiError> {
-    tokio::spawn(work)
-        .await
-        .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))
-}
-
-async fn post_security(
-    State(state): State<ApiState>,
-    Json(req): Json<SecurityRequest>,
-) -> Result<StatusCode, ApiError> {
-    let (client, id) = base_cgi(&state).await?;
-    let (time, offset) = local_clock()
-        .await
-        .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "no local time".to_string()))?;
-    let turn = our_turn(&state.cgi_lock, TURN_LIMIT).await?;
-    to_the_end(async move {
-        let _turn = turn;
-        client.set_arm_mode(&id, req.arm_mode).await.map_err(cgi_error)?;
-        // Accepted is not the same as done: believe what the base says now.
-        let mut now = None;
-        for _ in 0..ARM_MODE_CHECKS {
-            now = client.arm_mode(&id, &time, offset).await.ok();
-            if now == Some(req.arm_mode) {
-                info!(arm_mode = ?req.arm_mode, "arm mode set");
-                return Ok(StatusCode::NO_CONTENT);
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        warn!(wanted = ?req.arm_mode, ?now, "arm mode not confirmed by the base");
-        Err((StatusCode::BAD_GATEWAY, "the base did not confirm the new arm mode".to_string()))
-    })
-    .await
 }
 
 #[derive(Deserialize)]
@@ -1234,57 +1088,6 @@ mod local_ip_tests {
     fn loopback_listen_is_never_advertised() {
         // None is acceptable on a host without a default route.
         assert!(pick_local_ipv4("127.0.0.1:7878").map_or(true, |ip| !ip.is_loopback()));
-    }
-
-    #[tokio::test]
-    async fn a_request_that_waited_too_long_or_was_abandoned_is_not_sent() {
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-        use std::time::Duration;
-        let lock = Arc::new(tokio::sync::Mutex::new(()));
-        let busy = lock.clone().lock_owned().await;
-        let late = super::our_turn(&lock, Duration::from_millis(20)).await;
-        assert_eq!(late.unwrap_err().0, axum::http::StatusCode::SERVICE_UNAVAILABLE);
-
-        let sent = Arc::new(AtomicBool::new(false));
-        let (waiting, flag) = (lock.clone(), sent.clone());
-        let request = async move {
-            let turn = super::our_turn(&waiting, Duration::from_secs(5)).await?;
-            super::to_the_end(async move {
-                let _turn = turn;
-                flag.store(true, Ordering::SeqCst);
-                Ok(())
-            })
-            .await
-        };
-        // The client leaves while the request still waits.
-        assert!(tokio::time::timeout(Duration::from_millis(20), request).await.is_err());
-        drop(busy);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!sent.load(Ordering::SeqCst));
-        assert!(super::our_turn(&lock, Duration::from_millis(20)).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_conversation_goes_on_when_the_client_leaves() {
-        use std::time::Duration;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let call = super::to_the_end(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            tx.send(()).unwrap();
-            Ok(())
-        });
-        assert!(tokio::time::timeout(Duration::from_millis(20), call).await.is_err());
-        tokio::time::timeout(Duration::from_secs(2), rx).await.unwrap().unwrap();
-    }
-
-    #[test]
-    fn utc_offsets_become_minutes() {
-        use super::offset_minutes;
-        assert_eq!(offset_minutes("+0900"), Some(540));
-        assert_eq!(offset_minutes("-0330"), Some(-210));
-        assert_eq!(offset_minutes("+0000"), Some(0));
-        assert_eq!(offset_minutes("JST"), None);
-        assert_eq!(offset_minutes(""), None);
     }
 
     #[test]

@@ -45,12 +45,6 @@ pub struct DaemonIdentity {
     pub synthetic_mac: String,
 }
 
-/// Our 16-digit id, if there is one. Never mints.
-pub async fn load_disp_id(kiki_path: &Path) -> Result<String> {
-    let id = tokio::fs::read_to_string(kiki_path.with_extension(DISP_ID_SIDECAR_EXT)).await?;
-    Ok(id.trim().to_owned())
-}
-
 /// Full kiki + disp_id + synthetic_mac. Mints kiki+disp_id if either is
 /// missing; generates the synthetic MAC if its sidecar is missing. Either
 /// way, on return the three files exist on disk and will be reused on

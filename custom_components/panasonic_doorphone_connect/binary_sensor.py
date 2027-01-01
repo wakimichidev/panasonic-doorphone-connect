@@ -10,13 +10,11 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import DoorphoneRuntime, build_device_info
-from .const import CONF_WINDOW_SENSORS, DOMAIN
-from .security import SecurityCoordinator
+from .const import DOMAIN
 
 
 async def async_setup_entry(
@@ -28,48 +26,6 @@ async def async_setup_entry(
     name = entry.data.get(CONF_NAME, "Doorphone")
     device_info = build_device_info(entry)
     async_add_entities([RingBinarySensor(runtime, entry.entry_id, name, device_info)])
-
-    if (security := runtime.security) and entry.options.get(CONF_WINDOW_SENSORS):
-        known: set[int] = set()
-
-        @callback
-        def add_new() -> None:
-            new = set((security.data or {}).get("sensors", {})) - known
-            known.update(new)
-            async_add_entities(WindowSensor(security, entry, n) for n in sorted(new))
-
-        add_new()
-        entry.async_on_unload(security.async_add_listener(add_new))
-
-
-class WindowSensor(CoordinatorEntity[SecurityCoordinator], BinarySensorEntity):
-    """A window or door sensor registered on the base.
-
-    Based on iot-develop-ja/panasonic-doorphone (MIT); see NOTICE.
-    """
-
-    _attr_device_class = BinarySensorDeviceClass.OPENING
-
-    def __init__(
-        self, coordinator: SecurityCoordinator, entry: ConfigEntry, number: int
-    ) -> None:
-        super().__init__(coordinator)
-        self._number = number
-        self._attr_unique_id = f"{entry.entry_id}_window_{number}"
-        self._attr_name = coordinator.data["sensors"][number]["name"] or f"Window {number}"
-        self._attr_device_info = build_device_info(entry)
-
-    @property
-    def _sensor(self) -> dict[str, Any] | None:
-        return self.coordinator.data["sensors"].get(self._number)
-
-    @property
-    def available(self) -> bool:
-        return super().available and self._sensor is not None
-
-    @property
-    def is_on(self) -> bool | None:
-        return self._sensor["open"] if self._sensor else None
 
 
 class RingBinarySensor(BinarySensorEntity):
