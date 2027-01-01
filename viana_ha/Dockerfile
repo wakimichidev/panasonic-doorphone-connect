@@ -9,7 +9,7 @@ WORKDIR /src
 RUN cargo build --release --locked -p viana-ha
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 ffmpeg jq && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 ffmpeg jq tzdata && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/viana-ha /opt/viana-ha/bin/viana-ha
 COPY --from=build /src/assets/panasonic-ca.pem /opt/viana-ha/assets/panasonic-ca.pem
 COPY run.sh /run.sh

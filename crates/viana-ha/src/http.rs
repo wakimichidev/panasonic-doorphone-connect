@@ -481,9 +481,13 @@ async fn get_events(
 // Phase 2/3 — inbound media streams (camera + listen audio)
 // ===========================================================================
 
+/// How long the camera stays open after the last viewer left. Nobody else can
+/// use it meanwhile, on the base or in the official app.
+const IDLE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Drop guard returned by `increment_consumer_and_maybe_start`. Lives
 /// for the duration of the HTTP stream (held by the async_stream
-/// closure). On drop: decrements the consumer count, then 30s later
+/// closure). On drop: decrements the consumer count, then shortly after
 /// checks if everything is idle and ends the monitor session if so.
 struct ConsumerGuard {
     hub: std::sync::Arc<crate::media_hub::MediaHub>,
@@ -501,10 +505,10 @@ impl Drop for ConsumerGuard {
                     s.stream_consumers -= 1;
                 }
             }
-            // 30s grace before tearing down — HA stream integration
+            // Short grace before tearing down — HA stream integration
             // tends to disconnect/reconnect briefly during snapshot
             // grabs and we don't want to flap the base-side session.
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            tokio::time::sleep(IDLE_GRACE).await;
             let s = hub.state.lock().await;
             if s.stream_consumers == 0 && s.talkers.is_empty() && s.outbound.is_some() {
                 drop(s);
@@ -523,12 +527,7 @@ impl Drop for ConsumerGuard {
 /// so the camera/audio actually has bytes to serve (manual camera open
 /// also fires a monitor session).
 async fn increment_consumer_and_maybe_start(state: &ApiState) -> ConsumerGuard {
-    let should_start = {
-        let mut s = state.media_hub.state.lock().await;
-        let was_idle = s.stream_consumers == 0 && s.outbound.is_none();
-        s.stream_consumers += 1;
-        was_idle
-    };
+    let should_start = state.media_hub.state.lock().await.attach_consumer();
     if should_start {
         let cmd = crate::DaemonCommand::StartMonitor {
             media_dir: "/tmp/viana-stream".to_string(),
@@ -611,7 +610,7 @@ async fn feed_video(
 /// On consumer attach, also fires StartMonitor if no session is
 /// active. On consumer drop, ffmpeg is killed
 /// (kill_on_drop), feeder tasks abort, the FIFO is removed, and the
-/// ConsumerGuard triggers the 30s idle-teardown check.
+/// ConsumerGuard triggers the idle-teardown check.
 async fn get_stream_video(
     State(state): State<ApiState>,
 ) -> impl axum::response::IntoResponse {
@@ -875,9 +874,18 @@ async fn post_control_door(
         "event": "door.selected",
         "door_no": req.door_no,
     }));
+    let cmd = if state.media_hub.release_reopen().await {
+        crate::DaemonCommand::StartMonitor {
+            media_dir: "/tmp/viana-stream".to_string(),
+            door_no: Some(req.door_no),
+            duration_secs: Some(0),
+        }
+    } else {
+        crate::DaemonCommand::SwitchDoor { door_no: req.door_no }
+    };
     state
         .cmd_tx
-        .send(crate::DaemonCommand::SwitchDoor { door_no: req.door_no })
+        .send(cmd)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("queue: {e}")))?;
     Ok(Json(serde_json::json!({ "door_no": req.door_no })))
@@ -1001,6 +1009,10 @@ async fn post_control_hangup(
     info!(source, talker_id = %req.talker_id, count, "talker hung up");
     let monitor_will_end = count == 0;
     if monitor_will_end {
+        // Home Assistant reopens a lost stream by itself; the iPhone does not.
+        if source == "ha-card" {
+            state.media_hub.hold_reopen().await;
+        }
         // Last talker out — end the monitor session. Per §C, hang up
         // tears down the monitor regardless of stream consumers.
         if let Err(e) = state

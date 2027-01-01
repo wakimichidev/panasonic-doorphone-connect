@@ -93,14 +93,30 @@ pub struct HubState {
     /// by run_monitor to suppress its idle-teardown timer when a HA
     /// stream consumer is attached.
     pub stream_consumers: usize,
+    /// Until then a stream that attaches does not open the camera by itself.
+    pub reopen_held_until: Option<Instant>,
 }
 
+const REOPEN_HOLD: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl HubState {
+    fn reopen_held(&self) -> bool {
+        self.reopen_held_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Count a new stream. True when it has to open the camera.
+    pub fn attach_consumer(&mut self) -> bool {
+        let open = self.stream_consumers == 0 && self.outbound.is_none() && !self.reopen_held();
+        self.stream_consumers += 1;
+        open
+    }
+
     fn new() -> Self {
         Self {
             talkers: std::collections::HashMap::new(),
             outbound: None,
             stream_consumers: 0,
+            reopen_held_until: None,
         }
     }
 }
@@ -132,6 +148,21 @@ impl MediaHub {
         })
     }
 
+    /// Home Assistant retries a lost stream on its own for about 30 s after the
+    /// last viewer left. Do not take the camera for that; see `release_reopen`.
+    pub async fn hold_reopen(&self) {
+        self.state.lock().await.reopen_held_until = Some(Instant::now() + REOPEN_HOLD);
+    }
+
+    /// Someone asked for the camera. True when a stream is already waiting for
+    /// it, so the caller has to open it.
+    pub async fn release_reopen(&self) -> bool {
+        let mut s = self.state.lock().await;
+        let held = s.reopen_held();
+        s.reopen_held_until = None;
+        held && s.stream_consumers > 0 && s.outbound.is_none()
+    }
+
     pub fn phase(&self) -> MonitorPhase {
         MonitorPhase::from_u8(self.phase.load(Ordering::Relaxed))
     }
@@ -146,5 +177,32 @@ impl MediaHub {
 
     pub fn set_phase(&self, phase: MonitorPhase) {
         self.phase.store(phase as u8, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_retry_after_a_call_waits_for_someone_to_ask() {
+        let hub = MediaHub::new();
+        assert!(hub.state.lock().await.attach_consumer(), "first viewer opens the camera");
+        assert!(!hub.state.lock().await.attach_consumer(), "the second one shares it");
+        hub.state.lock().await.stream_consumers = 0;
+
+        hub.hold_reopen().await;
+        assert!(!hub.state.lock().await.attach_consumer(), "a retry does not");
+        assert!(hub.release_reopen().await, "a tap opens it for the waiting stream");
+        assert!(!hub.release_reopen().await, "only once");
+
+        hub.hold_reopen().await;
+        hub.state.lock().await.stream_consumers = 0;
+        assert!(!hub.release_reopen().await, "nobody is waiting");
+        assert!(hub.state.lock().await.attach_consumer(), "the next viewer opens it again");
+
+        hub.state.lock().await.stream_consumers = 0;
+        hub.state.lock().await.reopen_held_until = Some(Instant::now());
+        assert!(hub.state.lock().await.attach_consumer(), "the hold runs out");
     }
 }

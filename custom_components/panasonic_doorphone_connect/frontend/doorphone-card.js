@@ -232,12 +232,12 @@ export class DoorphoneCard extends (globalThis.HTMLElement ?? class {}) {
       return;
     }
     try {
-      if (this._state("door_select")?.state !== door) {
-        await this._hass.callService("select", "select_option", {
-          entity_id: this._info.entities.door_select,
-          option: door,
-        });
-      }
+      // Also for the same door: this is what tells the daemon that someone asked
+      // for the camera, not a stream that reconnects by itself.
+      await this._hass.callService("select", "select_option", {
+        entity_id: this._info.entities.door_select,
+        option: door,
+      });
       this._byRing = false;
       this._openView();
     } catch (err) {

@@ -15,7 +15,13 @@ map:
     read_only: false
   - type: homeassistant_config
     read_only: false
+  - type: media
+    read_only: false
 options:
   create_identity: false
+  record_rings: false
+  record_keep: 30
 schema:
   create_identity: bool
+  record_rings: bool
+  record_keep: int(1,500)

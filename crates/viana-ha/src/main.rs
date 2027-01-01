@@ -37,6 +37,7 @@ mod config;
 mod http;
 mod identity;
 mod media_hub;
+mod ring_recorder;
 
 /// Process-wide broadcast bus for structured daemon events. Set once at
 /// startup; every `emit_event` and ring-detection println pushes here so
@@ -963,6 +964,7 @@ async fn connect_and_pump(
                     DaemonCommand::BaseDisconnected => {
                         if let Some(am) = active.as_ref().filter(|am| !am.ring_preview) {
                             info!("base ended the session");
+                            media_hub.hold_reopen().await;
                             am.send_disconnect.store(false, Ordering::Relaxed);
                             let _ = am.stop_tx.send(true);
                         }
@@ -1100,7 +1102,11 @@ async fn connect_and_pump(
                             "phase": "preview",
                             "door_no": door_no,
                         }));
+                        let recording = ring_recorder::RingRecorder::from_env().map(|r| {
+                            r.start(hub.video_in_tx.subscribe(), ring_door.unwrap_or(session.default_door_no))
+                        });
                         let handle = tokio::spawn(async move {
+                            let _recording = recording;
                             let result = run_ring_preview(&sdp, video_cc, stop_rx, hub.clone()).await;
                             if let Err(e) = &result {
                                 warn!("ring preview failed: {e:#}");

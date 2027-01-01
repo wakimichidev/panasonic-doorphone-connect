@@ -54,5 +54,12 @@ if [ -d /homeassistant ]; then
   chmod 600 "$DISCOVERY"
 fi
 
+if [ "$(jq -r '.record_rings // false' /data/options.json 2>/dev/null)" = "true" ]; then
+  export VIANA_RECORD_DIR=/media/doorphone
+  VIANA_RECORD_KEEP=$(jq -r '.record_keep // 30' /data/options.json)
+  export VIANA_RECORD_KEEP
+  log "recording rings to $VIANA_RECORD_DIR (newest $VIANA_RECORD_KEEP)"
+fi
+
 export RUST_LOG="${RUST_LOG:-info}"
 exec /opt/viana-ha/bin/viana-ha --config-path "$CFG"
