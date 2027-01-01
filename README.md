@@ -62,8 +62,12 @@ Turn on `record_rings` in the app options to keep the picture from the ring unti
 ```yaml
 type: custom:doorphone-card
 title: ドアホン            # 任意 / optional
-doors: [カメラA, カメラB, カメラC]  # 任意 / optional
+doors: [カメラA, カメラB]  # 玄関子機が 2 台以上のときだけ / only with two or three door stations
 ```
+
+`doors` は玄関子機の台数に合わせます。1 台なら書きません。2 台か 3 台なら、番号の順に名前を並べるか、`doors: 3` のように台数を書きます。呼び鈴の映像は、設定に関係なく、鳴った子機のものが出ます。1 台だけの構成は、実機では確かめていません。
+
+Match `doors` to your door stations. Leave it out for one. For two or three, list their names in the order of their numbers, or give the count, such as `doors: 3`. A ring always shows the station that rang. A setup with a single station has not been tested on real hardware.
 
 マイクは、https で開いた HA か HA のアプリでだけ使えます。親機につなげるカメラは同時に 1 台です。
 

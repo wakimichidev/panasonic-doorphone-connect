@@ -1,14 +1,15 @@
 """カードの動きを偽の HA で試す。使い方: リポジトリの直下で python3 -m http.server 8769 を動かし、playwright 入りの python で browser_check.py <画面の保存先>"""
 import sys
+from urllib.parse import quote
 from playwright.sync_api import sync_playwright
 S=sys.argv[1]; ok=True
 def check(name, cond, extra=""):
     global ok; ok&=bool(cond); print("OK " if cond else "NG ", name, extra)
 with sync_playwright() as p:
     b=p.chromium.launch(args=["--disable-audio-output","--autoplay-policy=no-user-gesture-required"])
-    def page(mic=True):
+    def page(mic=True,doors="3"):
         c=b.new_context(viewport={"width":390,"height":560},device_scale_factor=2,permissions=["microphone"] if mic else [])
-        g=c.new_page(); g.errs=[]; g.on("pageerror",lambda e:g.errs.append(str(e))); g.goto("http://localhost:8769/tests/card/index.html"); g.wait_for_timeout(200); return g
+        g=c.new_page(); g.errs=[]; g.on("pageerror",lambda e:g.errs.append(str(e))); g.goto("http://localhost:8769/tests/card/index.html?doors="+quote(doors)); g.wait_for_timeout(200); return g
     g=page(); st=lambda: g.locator(".status").inner_text(); btn=lambda n:g.get_by_role("button",name=n,exact=True)
     check("開いただけでは映像を出さない", g.evaluate("log.length")==0, st()); g.screenshot(path=f"{S}/1-idle.png")
     btn("3 番").click(); g.wait_for_timeout(200); L=g.evaluate("log")
@@ -30,5 +31,14 @@ with sync_playwright() as p:
     check("マイク拒否なら応答しない", not any("talk" in str(x) for x in g.evaluate("log")), g.locator(".msg").inner_text())
     g=page(); g.evaluate("ring(true)"); btn("応答して話す").click(); g.wait_for_timeout(300); g.evaluate("card.remove()"); g.wait_for_timeout(100); check("画面を離れたら切る", any(x[0]=="unsub" and "talk" in x[1] for x in g.evaluate("log")))
     g=page(); g.evaluate("card._infoAt=0; rename()"); g.wait_for_timeout(200); btn("3 番").click(); g.wait_for_timeout(200); check("名前が変わったら読み直す", g.evaluate("card._info.entities.door_select")=="select.new" and "3 番" in st(), st()); check("エラーなし", not g.errs, str(g.errs))
+    buttons=lambda: g.locator(".doors button").all_inner_texts()
+    g=page(doors="null"); check("1 台: ボタンは 1 つ", buttons()==["映像を見る"], str(buttons())); g.screenshot(path=f"{S}/one-idle.png")
+    btn("映像を見る").click(); g.wait_for_timeout(200); check("1 台: 映像を開く", ["select","select_option","1"] in g.evaluate("log") and st()=="映像を表示中", st())
+    btn("閉じる").click(); g.evaluate("ring(true,1)"); g.wait_for_timeout(150); check("1 台: 呼び鈴で開く", st()=="呼び出し中", st()); g.screenshot(path=f"{S}/one-ring.png")
+    btn("応答して話す").click(); g.wait_for_timeout(400); check("1 台: 通話", st()=="通話中", st()); check("1 台: エラーなし", not g.errs, str(g.errs))
+    g=page(doors="2"); check("2 台: 番号のボタンが 2 つ", buttons()==["1 番","2 番"], str(buttons())); btn("2 番").click(); g.wait_for_timeout(200); check("2 台: 2 番を開く", st()=="2 番を表示中", st()); g.screenshot(path=f"{S}/two-view.png")
+    g=page(doors='["A","B"]'); check("2 台: 名前のボタン", buttons()==["A","B"], str(buttons())); g.evaluate("ring(true,2)"); g.wait_for_timeout(150); check("2 台: 名前で呼び出し", st()=="B 呼び出し中", st())
+    g=page(doors='["A","B","C"]'); check("3 台: 名前のボタン", buttons()==["A","B","C"], str(buttons()))
+    g=page(doors="null"); g.evaluate("ring(true,2)"); g.wait_for_timeout(150); check("設定より多い番号でも呼び鈴で開く", st()=="2 番 呼び出し中" and g.locator(".video > :not(.hint)").count()==1, st())
     b.close()
 print("ALL OK" if ok else "FAILED")

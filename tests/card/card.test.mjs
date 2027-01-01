@@ -43,3 +43,10 @@ test("playback keeps a small lead and drops lagging audio", () => {
   assert.equal(m.schedule(10, 10.3, 0.06).at, 10.3);
   assert.equal(m.schedule(10, 10.7, 0.06).at, null);
 });
+
+test("doors: a count or names, for one to three stations", () => {
+  assert.deepEqual(m.doorNames(), [null]);
+  assert.deepEqual(m.doorNames(2), [null, null]);
+  assert.deepEqual(m.doorNames(["A", "B", "C"]), ["A", "B", "C"]);
+  for (const bad of [0, 4, -1, 1.5, "x", [], ["A", "B", "C", "D"]]) assert.throws(() => m.doorNames(bad), /doors/);
+});

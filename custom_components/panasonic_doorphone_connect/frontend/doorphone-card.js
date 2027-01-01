@@ -75,6 +75,16 @@ const WORKLET = `registerProcessor("doorphone-mic", class extends AudioWorkletPr
   }
 });`;
 
+/** `doors` in the card config: how many door stations there are, or their names
+ * in the order of their numbers. One station without a name if it is missing. */
+export function doorNames(doors = 1) {
+  const names = Array.isArray(doors) ? doors : Number.isInteger(doors) ? Array(Math.max(doors, 0)).fill(null) : [];
+  if (names.length < 1 || names.length > 3) {
+    throw new Error("doors には、子機の台数（1〜3）か、1〜3 個の名前を書いてください");
+  }
+  return names.map((name) => (name == null ? null : String(name)));
+}
+
 const STYLE = `
   :host { display: block; }
   ha-card { overflow: hidden; }
@@ -102,6 +112,7 @@ const STYLE = `
 export class DoorphoneCard extends (globalThis.HTMLElement ?? class {}) {
   setConfig(config) {
     this._config = config || {};
+    this._names = doorNames(this._config.doors ?? undefined);
     this._view = false;
     this._byRing = false;
     this._talk = "idle"; // idle | starting | on
@@ -173,7 +184,8 @@ export class DoorphoneCard extends (globalThis.HTMLElement ?? class {}) {
   }
 
   _label(door) {
-    return this._config.doors?.[Number(door) - 1] ?? `${door} 番`;
+    // With a single station the number says nothing.
+    return this._names[Number(door) - 1] ?? (this._names.length === 1 && String(door) === "1" ? "" : `${door} 番`);
   }
 
   /** Follow the ring sensor: open by itself on a ring, close when it ends. */
@@ -398,9 +410,11 @@ export class DoorphoneCard extends (globalThis.HTMLElement ?? class {}) {
       return b;
     };
     this._doorButtons = {};
-    for (const door of ["1", "2", "3"]) {
-      this._doorButtons[door] = button(this._els.doors, this._label(door), "", () => this._selectDoor(door));
-    }
+    this._names.forEach((_, i) => {
+      const door = String(i + 1);
+      const text = this._names.length === 1 ? "映像を見る" : this._label(door);
+      this._doorButtons[door] = button(this._els.doors, text, "", () => this._selectDoor(door));
+    });
     const a = this._els.actions;
     this._els.talk = button(a, "", "go", () => this._startTalk());
     this._els.mute = button(a, "", "", () => {
@@ -421,13 +435,14 @@ export class DoorphoneCard extends (globalThis.HTMLElement ?? class {}) {
     const ringing = !!this._info && this._ringing;
     const talking = this._talk !== "idle";
     const door = this._info ? this._door : undefined;
+    const label = this._label(door);
     e.status.className = `status ${talking ? "talk" : ringing ? "ring" : ""}`;
     e.status.textContent = this._talk === "starting" ? "つないでいます…"
-      : talking ? `${this._label(door)}と通話中${this._muted ? "（ミュート）" : ""}`
-      : ringing ? `${this._label(door)} 呼び出し中`
-      : this._view ? `${this._label(door)}を表示中` : "待機中";
+      : talking ? `${label && `${label}と`}通話中${this._muted ? "（ミュート）" : ""}`
+      : ringing ? `${label} 呼び出し中`.trim()
+      : this._view ? `${label || "映像"}を表示中` : "待機中";
     e.hint.hidden = !!this._video;
-    e.hint.textContent = this._view ? "映像を開いています…" : "見たいカメラを押すと映像が出ます";
+    e.hint.textContent = this._view ? "映像を開いています…" : this._names.length === 1 ? "「映像を見る」を押すと映像が出ます" : "見たいカメラを押すと映像が出ます";
     e.msg.textContent = this._message;
     for (const [d, b] of Object.entries(this._doorButtons)) {
       b.disabled = !this._info || ringing || talking;

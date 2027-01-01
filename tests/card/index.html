@@ -11,7 +11,7 @@ const states = { "binary_sensor.r": { state: "off", attributes: {} }, "select.d"
 window.loadCardHelpers = async () => ({ createCardElement: (c) => { log.push(["video", c.camera_view]); const e = document.createElement("div"); e.style.cssText = "height:100%;background:linear-gradient(#456,#223)"; return e; } });
 const connection = { socket: { readyState: 1, send: (b) => sent.push([...b]) },
   subscribeMessage: async (cb, m) => { log.push(["sub", m.type]); if (m.type.endsWith("talk")) { talkCb = cb; setTimeout(() => cb({ type: "ready", handler_id: 5 }), 10); } else listenCb = cb; return async () => log.push(["unsub", m.type]); } };
-const card = (window.card = document.createElement("doorphone-card")); card.setConfig({});
+const card = (window.card = document.createElement("doorphone-card")); card.setConfig({ doors: JSON.parse(new URLSearchParams(location.search).get("doors") ?? "3") ?? undefined });
 const push = (window.push = () => (card.hass = { states: { ...states }, connection,
   callWS: async () => ({ entities: { camera: "camera.c", ring: "binary_sensor.r", door_select: window.select } }),
   callService: async (d, s, x) => { log.push([d, s, x.option]); states[x.entity_id] = { state: x.option, attributes: {} }; push(); } }));
