@@ -28,6 +28,10 @@ class FakeDaemon:
         self.calls: list[tuple] = []
         self.mic: list[bytes] = []
         self.fail_answer = False
+        self.arm_mode = "disarmed"
+        self.sensors = [{"number": 71, "name": "Kitchen", "open": True}]
+        self.security_status = 200
+        self.security_asked: list[str] = []
         self.events: list[asyncio.Queue] = []
         self.audio: list[asyncio.Queue] = []
 
@@ -44,6 +48,8 @@ class FakeDaemon:
         app.router.add_get("/stream/audio/out", self._audio_out)
         app.router.add_post("/stream/audio/in", self._audio_in)
         app.router.add_post("/control/{what}", self._control)
+        app.router.add_get("/security", self._get_security)
+        app.router.add_post("/security", self._set_security)
         return app
 
     async def _state(self, _request):
@@ -73,6 +79,21 @@ class FakeDaemon:
         if request.headers["X-Talker-Token"] not in self.talkers:
             raise web.HTTPForbidden
         self.mic.append(await request.read())
+        return web.Response(status=204)
+
+    async def _get_security(self, request):
+        self.security_asked.append(request.query["sensors"])
+        if self.security_status != 200:
+            return web.Response(status=self.security_status, text="no")
+        answer = {"arm_mode": self.arm_mode}
+        if request.query["sensors"] == "true":
+            answer["sensors"] = self.sensors
+        return web.json_response(answer)
+
+    async def _set_security(self, request):
+        if self.security_status != 200:
+            return web.Response(status=self.security_status, text="no")
+        self.arm_mode = (await request.json())["arm_mode"]
         return web.Response(status=204)
 
     async def _control(self, request):

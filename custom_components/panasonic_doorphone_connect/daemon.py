@@ -12,6 +12,10 @@ class DaemonError(Exception):
     """Anything went wrong talking to the daemon."""
 
 
+class DaemonBusy(DaemonError):
+    """The base is busy, for example with its own settings screen."""
+
+
 class DaemonNotPaired(DaemonError):
     """Specifically: the daemon answered, but isn't paired yet."""
 
@@ -152,6 +156,34 @@ class DaemonClient:
         ) as resp:
             if resp.status >= 400:
                 raise DaemonError(f"POST {path} returned {resp.status}")
+
+    async def get_security(self, *, sensors: bool) -> dict[str, Any]:
+        """`GET /security` — the arm mode and, if wanted, the window sensors."""
+        async with self._session.get(
+            f"{self._base_url}/security",
+            headers=self._headers(),
+            params={"sensors": "true" if sensors else "false"},
+            timeout=aiohttp.ClientTimeout(total=45),
+        ) as resp:
+            return await self._security_answer(resp)
+
+    async def set_arm_mode(self, mode: str) -> None:
+        """`POST /security` — `disarmed`, `home` or `away`."""
+        async with self._session.post(
+            f"{self._base_url}/security",
+            headers=self._headers(),
+            json={"arm_mode": mode},
+            timeout=aiohttp.ClientTimeout(total=45),
+        ) as resp:
+            await self._security_answer(resp)
+
+    @staticmethod
+    async def _security_answer(resp: aiohttp.ClientResponse) -> dict[str, Any]:
+        if resp.status == 503:
+            raise DaemonBusy("the base is busy")
+        if resp.status >= 400:
+            raise DaemonError(f"/security returned {resp.status}: {await resp.text()}")
+        return {} if resp.status == 204 else await resp.json()
 
     async def select_door(self, door_no: int) -> None:
         """`POST /control/door` — the door shown while nothing rings."""

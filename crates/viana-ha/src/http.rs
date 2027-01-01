@@ -49,6 +49,8 @@ pub struct ApiState {
     /// mic input (`/control/answer`, `/stream/audio/in`,
     /// `/control/hangup`). See `crate::media_hub`.
     pub media_hub: Arc<crate::media_hub::MediaHub>,
+    /// The base handles one CGI conversation at a time.
+    pub cgi_lock: Arc<Mutex<()>>,
 }
 
 pub async fn serve(state: ApiState) -> anyhow::Result<()> {
@@ -65,6 +67,7 @@ pub async fn serve(state: ApiState) -> anyhow::Result<()> {
         .route("/state", get(get_state))
         .route("/discover", post(post_discover))
         .route("/pair", post(post_pair))
+        .route("/security", get(get_security).post(post_security))
         .route("/monitor", post(post_monitor).delete(delete_monitor))
         .route("/events", get(get_events))
         // Phase 2/3: live inbound stream from the base — H264 video
@@ -199,6 +202,101 @@ async fn post_discover(
         })),
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("discover: {e}"))),
     }
+}
+
+type ApiError = (StatusCode, String);
+
+#[derive(Deserialize)]
+struct SecurityQuery {
+    #[serde(default)]
+    sensors: bool,
+}
+
+#[derive(Serialize)]
+struct SecurityView {
+    arm_mode: viana_protocol::local_cgi::ArmMode,
+    /// Only when asked for: reading the list puts the base in its settings mode
+    /// for a moment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sensors: Option<Vec<viana_protocol::local_cgi::WindowSensor>>,
+}
+
+#[derive(Deserialize)]
+struct SecurityRequest {
+    arm_mode: viana_protocol::local_cgi::ArmMode,
+}
+
+/// The CGI client for the paired base, and the id we sign with.
+async fn base_cgi(
+    state: &ApiState,
+) -> Result<(viana_protocol::local_cgi::LocalCgiClient, String), ApiError> {
+    let not_paired = || (StatusCode::CONFLICT, "not paired yet".to_string());
+    let (ip, mac, kiki_path) = {
+        let cfg = state.config.lock().await;
+        let base = cfg.base.as_ref().ok_or_else(not_paired)?;
+        let ip = base.lan_ip.as_ref().and_then(|ip| ip.parse().ok()).ok_or_else(not_paired)?;
+        let mac = base.synthetic_mac.clone().ok_or_else(not_paired)?;
+        (ip, mac, cfg.identity.kiki_path.clone())
+    };
+    let fail = |e: String| (StatusCode::INTERNAL_SERVER_ERROR, e);
+    let id = crate::identity::load_disp_id(&kiki_path).await.map_err(|e| fail(format!("identity: {e:#}")))?;
+    let client = viana_protocol::local_cgi::LocalCgiClient::new(ip, mac).map_err(|e| fail(e.to_string()))?;
+    Ok((client, id))
+}
+
+fn cgi_error(e: viana_protocol::local_cgi::CgiError) -> ApiError {
+    let status = match e {
+        viana_protocol::local_cgi::CgiError::Busy => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    (status, e.to_string())
+}
+
+/// Minutes east of UTC from `+0900`.
+fn offset_minutes(offset: &str) -> Option<i32> {
+    let (sign, digits) = match offset.split_at_checked(1)? {
+        ("+", d) => (1, d),
+        ("-", d) => (-1, d),
+        _ => return None,
+    };
+    let (hours, minutes) = digits.split_at_checked(2)?;
+    Some(sign * (hours.parse::<i32>().ok()? * 60 + minutes.parse::<i32>().ok()?))
+}
+
+/// Local time and offset; the Supervisor sets TZ.
+async fn local_clock() -> Option<(String, i32)> {
+    let out = tokio::process::Command::new("date").arg("+%Y-%m-%d %H:%M:%S %z").output().await.ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (time, offset) = text.trim().rsplit_once(' ')?;
+    Some((time.to_string(), offset_minutes(offset)?))
+}
+
+async fn get_security(
+    State(state): State<ApiState>,
+    axum::extract::Query(query): axum::extract::Query<SecurityQuery>,
+) -> Result<Json<SecurityView>, ApiError> {
+    let (client, id) = base_cgi(&state).await?;
+    let (time, offset) = local_clock()
+        .await
+        .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "no local time".to_string()))?;
+    let _one_at_a_time = state.cgi_lock.lock().await;
+    let arm_mode = client.arm_mode(&id, &time, offset).await.map_err(cgi_error)?;
+    let sensors = match query.sensors {
+        true => Some(client.window_sensors(&id).await.map_err(cgi_error)?),
+        false => None,
+    };
+    Ok(Json(SecurityView { arm_mode, sensors }))
+}
+
+async fn post_security(
+    State(state): State<ApiState>,
+    Json(req): Json<SecurityRequest>,
+) -> Result<StatusCode, ApiError> {
+    let (client, id) = base_cgi(&state).await?;
+    let _one_at_a_time = state.cgi_lock.lock().await;
+    client.set_arm_mode(&id, req.arm_mode).await.map_err(cgi_error)?;
+    info!(arm_mode = ?req.arm_mode, "arm mode set");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -1088,6 +1186,16 @@ mod local_ip_tests {
     fn loopback_listen_is_never_advertised() {
         // None is acceptable on a host without a default route.
         assert!(pick_local_ipv4("127.0.0.1:7878").map_or(true, |ip| !ip.is_loopback()));
+    }
+
+    #[test]
+    fn utc_offsets_become_minutes() {
+        use super::offset_minutes;
+        assert_eq!(offset_minutes("+0900"), Some(540));
+        assert_eq!(offset_minutes("-0330"), Some(-210));
+        assert_eq!(offset_minutes("+0000"), Some(0));
+        assert_eq!(offset_minutes("JST"), None);
+        assert_eq!(offset_minutes(""), None);
     }
 
     #[test]

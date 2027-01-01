@@ -26,8 +26,9 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
-from .const import CONF_AUTH_TOKEN, CONF_DAEMON_URL, DOMAIN
+from .const import CONF_ALARM, CONF_AUTH_TOKEN, CONF_DAEMON_URL, CONF_WINDOW_SENSORS, DOMAIN
 from .daemon import DaemonClient
+from .security import SecurityCoordinator
 from .websocket import async_register as async_register_websocket
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -55,6 +56,7 @@ def build_device_info(entry: ConfigEntry) -> DeviceInfo:
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
+    Platform.ALARM_CONTROL_PANEL,
     Platform.BINARY_SENSOR,
     Platform.CAMERA,
     Platform.BUTTON,
@@ -72,6 +74,8 @@ class DoorphoneRuntime:
     ringing: bool = False
     # Talker ids of the calls held by intercom cards.
     talking: set[str] = field(default_factory=set)
+    # Only when an option needs it.
+    security: SecurityCoordinator | None = None
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -95,6 +99,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         listeners=[],
     )
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
+    if entry.options.get(CONF_ALARM) or entry.options.get(CONF_WINDOW_SENSORS):
+        # A base that does not answer must not take the doorbell down with it.
+        runtime.security = SecurityCoordinator(hass, entry, client)
+        await runtime.security.async_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

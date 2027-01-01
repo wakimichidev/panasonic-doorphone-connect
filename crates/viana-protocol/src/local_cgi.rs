@@ -19,16 +19,31 @@
 //!   * Content-Type: `application/x-www-form-urlencoded`
 //!   * Body: `sipnum=<MAC>@<sessionID>&request={"request":<code>,"inHouse":true,"data":{...}}`
 //!   * Response: JSON with at minimum `{"result":<int>}` plus request-specific fields.
+//!
+//! The arm mode and the window sensors (requests 105, 202, 402, 5 and 6)
+//! follow iot-develop-ja/panasonic-doorphone (MIT); see `NOTICE`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `result` of `devm_confirm_result.cgi` while the base is still working.
 pub const RESULT_PENDING: i32 = 1;
+/// The base is busy with something else, such as its own settings screen.
+pub const RESULT_BUSY: i32 = 100;
+
+const REQUEST_SETUP_START: u32 = 5;
+const REQUEST_SETUP_END: u32 = 6;
+const REQUEST_HOME_INFO: u32 = 105;
+const REQUEST_SET_ARM_MODE: u32 = 202;
+const REQUEST_SENSOR_LIST: u32 = 402;
+const DATA_INTERFACE_VER: u32 = 20350;
+/// `deviceKind` of a window or door sensor.
+const KIND_WINDOW_SENSOR: i64 = 4;
+const SET_ARM_ATTEMPTS: u32 = 3;
 
 /// Waits between confirm polls. The official app starts with the same values.
 const CONFIRM_WAITS_MS: [u64; 7] = [500, 500, 500, 500, 1000, 1000, 2000];
@@ -90,7 +105,11 @@ impl LocalCgiClient {
             .and_then(|d| d.as_object())
             .map(|d| d.keys().collect())
             .unwrap_or_default();
-        info!(cgi, code, result = result_of(&value), ?fields, "CGI response");
+        if matches!(code, 107 | 108) {
+            info!(cgi, code, result = result_of(&value), ?fields, "CGI response");
+        } else {
+            debug!(cgi, code, result = result_of(&value), ?fields, "CGI response");
+        }
         Ok(value)
     }
 
@@ -101,9 +120,10 @@ impl LocalCgiClient {
         &self,
         sipnum: &str,
         code: u32,
-        data: serde_json::Value,
+        data: impl Into<Option<serde_json::Value>>,
     ) -> reqwest::Result<serde_json::Value> {
-        let accepted = self.post("devm_request.cgi", sipnum, code, Some(&data)).await?;
+        let data = data.into();
+        let accepted = self.post("devm_request.cgi", sipnum, code, data.as_ref()).await?;
         if result_of(&accepted) != 0 {
             return Ok(accepted);
         }
@@ -156,6 +176,116 @@ impl LocalCgiClient {
             answer = self.call(&sipnum, 108, data).await?;
         }
         Ok(serde_json::from_value(answer).unwrap_or_default())
+    }
+
+    async fn ask(
+        &self,
+        our_viana_id: &str,
+        code: u32,
+        data: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, CgiError> {
+        let sipnum = format!("{}@{our_viana_id}", self.synthetic_mac);
+        let answer = self.call(&sipnum, code, data).await?;
+        match result_of(&answer) {
+            0 => Ok(answer),
+            RESULT_BUSY => Err(CgiError::Busy),
+            result => Err(CgiError::Refused { code, result }),
+        }
+    }
+
+    /// The current arm mode. `time` is the local time as `YYYY-MM-DD HH:MM:SS`.
+    pub async fn arm_mode(
+        &self,
+        our_viana_id: &str,
+        time: &str,
+        offset_utc_minutes: i32,
+    ) -> Result<ArmMode, CgiError> {
+        let data = json!({
+            "dataInterfaceVer": DATA_INTERFACE_VER,
+            "offsetUTC": offset_utc_minutes,
+            "time": time,
+        });
+        let answer = self.ask(our_viana_id, REQUEST_HOME_INFO, Some(data)).await?;
+        answer["data"]["data201"]["armMode"]
+            .as_i64()
+            .and_then(ArmMode::from_wire)
+            .ok_or(CgiError::Unexpected(REQUEST_HOME_INFO))
+    }
+
+    pub async fn set_arm_mode(&self, our_viana_id: &str, mode: ArmMode) -> Result<(), CgiError> {
+        let mut attempt = 1;
+        loop {
+            let data = json!({ "armMode": mode as i32 });
+            match self.ask(our_viana_id, REQUEST_SET_ARM_MODE, Some(data)).await {
+                Ok(_) => return Ok(()),
+                Err(e) if attempt >= SET_ARM_ATTEMPTS => return Err(e),
+                Err(e) => warn!("arm mode not set (attempt {attempt}): {e}"),
+            }
+            attempt += 1;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// The registered window and door sensors. The base hands the list out only
+    /// inside a settings session, which must be closed again in any case.
+    pub async fn window_sensors(&self, our_viana_id: &str) -> Result<Vec<WindowSensor>, CgiError> {
+        let session = Some(json!({ "kindSetup": 1 }));
+        self.ask(our_viana_id, REQUEST_SETUP_START, session.clone()).await?;
+        let list = self.ask(our_viana_id, REQUEST_SENSOR_LIST, None).await;
+        if let Err(e) = self.ask(our_viana_id, REQUEST_SETUP_END, session).await {
+            warn!("the settings session was not closed: {e}");
+        }
+        let list = list?;
+        let sensors = list["data"]["sensors"]
+            .as_array()
+            .ok_or(CgiError::Unexpected(REQUEST_SENSOR_LIST))?;
+        Ok(sensors.iter().filter_map(WindowSensor::from_wire).collect())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CgiError {
+    #[error("the base is busy")]
+    Busy,
+    #[error("the base refused request {code} (result={result})")]
+    Refused { code: u32, result: i32 },
+    #[error("unexpected answer to request {0}")]
+    Unexpected(u32),
+    #[error("http: {0}")]
+    Http(#[from] reqwest::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArmMode {
+    Disarmed = 0,
+    Home = 1,
+    Away = 2,
+}
+
+impl ArmMode {
+    fn from_wire(mode: i64) -> Option<Self> {
+        [Self::Disarmed, Self::Home, Self::Away].into_iter().find(|m| *m as i64 == mode)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WindowSensor {
+    pub number: i64,
+    pub name: String,
+    pub open: bool,
+}
+
+impl WindowSensor {
+    fn from_wire(sensor: &serde_json::Value) -> Option<Self> {
+        if sensor["deviceKind"].as_i64()? != KIND_WINDOW_SENSOR {
+            return None;
+        }
+        Some(Self {
+            number: sensor["deviceNo"].as_i64()?,
+            name: sensor["deviceName"].as_str().unwrap_or_default().to_string(),
+            open: sensor["deviceStatus"].as_i64()? == 1,
+        })
     }
 }
 
@@ -304,5 +434,59 @@ mod tests {
         let r = c.register("0000000000000002", "cert", None).await.unwrap();
         assert_eq!(r.base_viana_id().as_deref(), Some("0000000000000001"));
         assert!(seen.lock().unwrap().last().unwrap().1.starts_with("sipnum=aabbccddeeff@0000000000000002&"));
+    }
+
+    const US: &str = "0000000000000002";
+
+    fn codes(seen: &Mutex<Vec<(String, String)>>) -> Vec<(String, u64)> {
+        let asked = seen.lock().unwrap();
+        asked
+            .iter()
+            .map(|(path, body)| {
+                let request: serde_json::Value =
+                    serde_json::from_str(body.split_once("&request=").unwrap().1).unwrap();
+                (path.rsplit('_').next().unwrap().to_string(), request["request"].as_u64().unwrap())
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn arm_mode_is_read_and_set_as_our_handset() {
+        let info = json!({ "result": 0, "data": { "data201": { "armMode": 2 } } });
+        let (c, seen) = base(vec![ack(), pending(), info, ack(), ack()]).await;
+        assert_eq!(c.arm_mode(US, "2027-01-01 12:00:00", 540).await.unwrap(), ArmMode::Away);
+        c.set_arm_mode(US, ArmMode::Home).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().all(|(_, b)| b.starts_with("sipnum=aabbccddeeff@0000000000000002&")));
+        assert!(seen[0].1.contains("\"offsetUTC\": 540"));
+        assert!(seen[3].1.contains("\"armMode\": 1"));
+    }
+
+    #[tokio::test]
+    async fn a_busy_base_and_an_unknown_mode_are_errors() {
+        let odd = json!({ "result": 0, "data": { "data201": { "armMode": 9 } } });
+        let (c, _) = base(vec![json!({ "result": 100 }), ack(), odd]).await;
+        assert!(matches!(c.arm_mode(US, "t", 540).await, Err(CgiError::Busy)));
+        assert!(matches!(c.arm_mode(US, "t", 540).await, Err(CgiError::Unexpected(105))));
+    }
+
+    #[tokio::test]
+    async fn the_settings_session_is_closed_even_when_the_list_fails() {
+        let list = json!({ "result": 0, "data": { "sensors": [
+            { "deviceKind": 4, "deviceNo": 71, "deviceName": "window", "deviceStatus": 1 },
+            { "deviceKind": 2, "deviceNo": 1, "deviceName": "camera", "deviceStatus": 0 },
+        ] } });
+        let refused = json!({ "result": 7 });
+        let (c, seen) =
+            base(vec![ack(), ack(), ack(), list, ack(), ack(), ack(), ack(), refused, ack(), ack()]).await;
+        let sensors = c.window_sensors(US).await.unwrap();
+        assert_eq!(sensors, [WindowSensor { number: 71, name: "window".into(), open: true }]);
+        assert!(matches!(
+            c.window_sensors(US).await,
+            Err(CgiError::Refused { code: 402, result: 7 })
+        ));
+        let asked: Vec<u64> =
+            codes(&seen).into_iter().filter(|(p, _)| p == "request.cgi").map(|(_, c)| c).collect();
+        assert_eq!(asked, [5, 402, 6, 5, 402, 6]);
     }
 }

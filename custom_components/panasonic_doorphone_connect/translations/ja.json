@@ -30,5 +30,21 @@
       "daemon_unreachable": "viana-ha デーモンに届きません。`viana-ha` サービスが動いているか確認してください。",
       "no_base_on_lan": "この LAN でパナソニック親機が応答しませんでした。電源と到達性を確認してください。"
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "警戒モードと窓センサー",
+        "description": "すべての機種では確かめていません。防犯をこれだけに頼らないでください。",
+        "data": {
+          "alarm": "親機の警戒モードを操作する",
+          "window_sensors": "窓・ドアセンサーを表示する"
+        },
+        "data_description": {
+          "alarm": "有効にすると、この Home Assistant を使える人は誰でも警戒を解除できます。",
+          "window_sensors": "30 秒ごとに一覧を読みます。そのたびに親機が一瞬、設定中の状態になります。"
+        }
+      }
+    }
   }
 }

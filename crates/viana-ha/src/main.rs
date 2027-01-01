@@ -334,6 +334,7 @@ async fn main() -> Result<()> {
         cmd_tx: cmd_tx.clone(),
         events: bus_tx.clone(),
         media_hub: media_hub.clone(),
+        cgi_lock: Default::default(),
     };
     let http_handle = tokio::spawn(async move {
         if let Err(e) = http::serve(http_state).await {

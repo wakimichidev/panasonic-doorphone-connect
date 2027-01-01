@@ -13,6 +13,10 @@ CONF_AUTH_TOKEN = "auth_token"
 CONF_DISPLAY_NAME = "display_name"
 CONF_BASE_LOGIN_PASSWORD = "base_login_password"
 
+# Options. Both are off by default.
+CONF_ALARM = "alarm"
+CONF_WINDOW_SENSORS = "window_sensors"
+
 # How HA finds the daemon. Write this file into HA's config dir after
 # viana-ha is up; the Config Flow reads it instead of asking the user.
 # If it's missing the flow tells the user pairing isn't ready.

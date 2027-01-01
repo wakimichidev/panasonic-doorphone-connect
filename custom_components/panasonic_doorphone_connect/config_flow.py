@@ -28,8 +28,14 @@ import os
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_NAME
+from homeassistant.core import callback
 from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
@@ -37,10 +43,12 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    CONF_ALARM,
     CONF_AUTH_TOKEN,
     CONF_BASE_LOGIN_PASSWORD,
     CONF_DAEMON_URL,
     CONF_DISPLAY_NAME,
+    CONF_WINDOW_SENSORS,
     DEFAULT_DAEMON_URL,
     DISCOVERY_FILENAME,
     DOMAIN,
@@ -55,6 +63,11 @@ class DoorphoneConnectConfigFlow(ConfigFlow, domain=DOMAIN):
     """Config Flow that hides viana-ha behind a discovery file + pair button."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> DoorphoneOptionsFlow:
+        return DoorphoneOptionsFlow()
 
     def __init__(self) -> None:
         self._daemon_url: str | None = None
@@ -225,6 +238,26 @@ class DoorphoneConnectConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         finally:
             await client.close()
+
+
+class DoorphoneOptionsFlow(OptionsFlowWithReload):
+    """Turn on the parts that read or change the base's alarm."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+        options = self.config_entry.options
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(key, default=options.get(key, False)): bool
+                    for key in (CONF_ALARM, CONF_WINDOW_SENSORS)
+                }
+            ),
+        )
 
 
 def _read_discovery_file(path: str) -> dict[str, Any] | None:
