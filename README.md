@@ -31,6 +31,10 @@ A ring is never answered automatically, so the base and the other handsets keep 
 
 This model registers without the login password. If you try another model, please report the result in an issue. Models that use the "Doorphone Connect S" app work differently and are not expected to work.
 
+**警戒モードと窓センサー / Arm mode and window sensors:** この fork にはありません。使いたい場合は、別の方による [iot-develop-ja/panasonic-doorphone](https://github.com/iot-develop-ja/panasonic-doorphone) を見てください。
+
+Not part of this fork. See [iot-develop-ja/panasonic-doorphone](https://github.com/iot-develop-ja/panasonic-doorphone), a separate project, if you need them.
+
 ### アドオンでの入れ方 / Install as an app
 
 1. HA のアドオンストアの「リポジトリ」に `https://github.com/wakimichidev/panasonic-doorphone-connect` を足し、「Panasonic Doorphone Bridge (unofficial)」を入れる。HA の機器の中でビルドするので時間がかかる
@@ -84,6 +88,8 @@ Put the `auth_token` from `config.toml` in the app's config folder into the plug
 
 ---
 
+**ここから下は上流の説明書をもとにしています。「自宅」などは上流の作者のことです。 / The rest is based on the upstream README; the setup described there is the upstream author's.**
+
 ## 現状 / Status
 
 自宅の VL-MWD505 向けに稼働中ですが、HACS 向けに磨いたパッケージでも、誰の環境でもそのまま動くサポート付き製品でもありません（無保証・現状有姿）。2026 年 12 月に長期稼働向けの安定化修正（WSS 再接続時の ELB パーティション再取得、起動時 LAN 探索による親機 DHCP IP 追従、WSS 切断時のモニタ終了処理修正）を反映しました。
@@ -120,12 +126,12 @@ This repository reproduces what the retired official app did. It mints a VIANA i
 
 - 公式アプリの代替サポート契約ではない
 - Nest Hub のマイクで応答する機能はない（Google がサードパーティにマイクを出していない）
-- 録画・電気錠・宅配ボックス・センサカメラは未実装
+- 電気錠・宅配ボックス・センサカメラは未実装（呼び鈴の録画は、この fork のアドオンにあります）
 - この公開ツリーにキャプチャ、分解 APK、個人の身分情報は含めていない
 
 - Not an official support contract for the retired app
 - No talk-back from a Nest Hub microphone (Google does not expose that mic to third-party surfaces)
-- Recorded video, e-lock, delivery box, and sensor cameras are out of scope
+- E-lock, delivery box, and sensor cameras are out of scope (recording of rings is in this fork's app)
 - This public tree does not include packet captures, a decompiled APK, or anyone's identity material
 
 ## 仕組み / How it works
