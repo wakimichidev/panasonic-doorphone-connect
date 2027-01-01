@@ -558,6 +558,37 @@ impl Drop for FifoCleanup {
     }
 }
 
+/// How long a consumer may wait for video. A client that reconnects just after
+/// a call ended would otherwise hang for good, and since only the first
+/// consumer opens the camera, nobody could open it again.
+const NO_VIDEO_LIMIT: std::time::Duration = std::time::Duration::from_secs(12);
+
+/// Copy video to `out` until the writer closes or no frame comes for `limit`.
+async fn feed_video(
+    mut video: broadcast::Receiver<std::sync::Arc<Vec<u8>>>,
+    out: &mut (impl tokio::io::AsyncWrite + Unpin),
+    limit: std::time::Duration,
+) {
+    use tokio::io::AsyncWriteExt;
+    loop {
+        match tokio::time::timeout(limit, video.recv()).await {
+            Ok(Ok(payload)) => {
+                if out.write_all(&payload).await.is_err() {
+                    return;
+                }
+            }
+            Ok(Err(broadcast::error::RecvError::Lagged(n))) => {
+                warn!("video broadcast lagged {n} frames; brief stutter possible");
+            }
+            Ok(Err(broadcast::error::RecvError::Closed)) => return,
+            Err(_) => {
+                info!("no video for {} s; closing the stream", limit.as_secs());
+                return;
+            }
+        }
+    }
+}
+
 /// `GET /stream/video` — MPEG-TS muxed H.264 video + AAC audio for HA's
 /// stream integration to consume. The intercom audio is the camera's
 /// audio track — there's no standalone listen endpoint.
@@ -591,7 +622,7 @@ async fn get_stream_video(
     use tokio::process::Command;
 
     let guard = increment_consumer_and_maybe_start(&state).await;
-    let mut video_rx = state.media_hub.video_in_tx.subscribe();
+    let video_rx = state.media_hub.video_in_tx.subscribe();
     let audio_tx = state.media_hub.audio_in_tx.clone();
 
     // Per-session audio FIFO. Lives in /tmp so it's auto-cleaned on
@@ -716,20 +747,7 @@ async fn get_stream_video(
 
     // Video feeder: broadcast<Annex-B NALU> → ffmpeg stdin.
     let video_feeder = tokio::spawn(async move {
-        loop {
-            match video_rx.recv().await {
-                Ok(payload) => {
-                    if stdin.write_all(&payload).await.is_err() {
-                        break;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    warn!("video broadcast lagged {n} frames; brief stutter possible");
-                    continue;
-                }
-                Err(_) => break,
-            }
-        }
+        feed_video(video_rx, &mut stdin, NO_VIDEO_LIMIT).await;
         let _ = stdin.shutdown().await;
     });
 
@@ -801,12 +819,17 @@ async fn get_stream_video(
         let _consumer_guard = guard;
         let _ffmpeg_child = child;
         let _fifo_cleanup = fifo_cleanup;
-        let video_handle = video_feeder;
+        let mut video_handle = video_feeder;
         let audio_handle = audio_feeder;
 
         let mut buf = vec![0u8; 32 * 1024];
         loop {
-            match stdout.read(&mut buf).await {
+            // Without video ffmpeg writes nothing, so the feeder has to end us.
+            let read = tokio::select! {
+                read = stdout.read(&mut buf) => read,
+                _ = &mut video_handle => break,
+            };
+            match read {
                 Ok(0) => break,
                 Ok(n) => {
                     yield Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(&buf[..n]));
@@ -1064,5 +1087,29 @@ mod local_ip_tests {
         assert_eq!(password(r#"{"display_name":"HA"}"#), None);
         assert_eq!(password(r#"{"base_login_password":""}"#), None);
         assert_eq!(password(r#"{"base_login_password":"abc1"}"#).as_deref(), Some("abc1"));
+    }
+
+    #[tokio::test]
+    async fn a_stream_without_video_ends_by_itself() {
+        use std::time::Duration;
+        let (tx, rx) = tokio::sync::broadcast::channel(8);
+        let mut out = Vec::new();
+        let sender = tokio::spawn(async move {
+            // Three frames, each within the limit, then silence.
+            for n in 1..=3u8 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                tx.send(std::sync::Arc::new(vec![n])).unwrap();
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(tx);
+        });
+        let ended = tokio::time::timeout(
+            Duration::from_secs(5),
+            super::feed_video(rx, &mut out, Duration::from_millis(500)),
+        )
+        .await;
+        sender.abort();
+        assert!(ended.is_ok(), "still waiting for video");
+        assert_eq!(out, [1, 2, 3]);
     }
 }
