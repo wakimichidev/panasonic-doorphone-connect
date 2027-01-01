@@ -1,5 +1,10 @@
 # Panasonic Doorphone Connect（非公式）
 
+[![Validate](https://github.com/wakimichidev/panasonic-doorphone-connect/actions/workflows/validate.yml/badge.svg)](https://github.com/wakimichidev/panasonic-doorphone-connect/actions/workflows/validate.yml)
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+[![npm](https://img.shields.io/npm/v/scrypted-panasonic-doorphone?label=Scrypted%20plugin)](https://www.npmjs.com/package/scrypted-panasonic-doorphone)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 パナソニック「ドアホンコネクト」の非公式 Home Assistant 連携です。公式 Android アプリが引退したあとでも、親機を仮想 Wi-Fi 子機として Home Assistant に載せ、呼び鈴・ライブ映像・通話をスマートホーム側で扱えるようにします。
 
 Unofficial Home Assistant integration for Panasonic Doorphone Connect. After the official Android app was retired, this registers as a virtual Wi-Fi handset so the base can expose ring, live video, and talk-back inside Home Assistant.
@@ -36,6 +41,11 @@ This model registers without the login password. If you try another model, pleas
 Not part of this fork. See [iot-develop-ja/panasonic-doorphone](https://github.com/iot-develop-ja/panasonic-doorphone), a separate project, if you need them.
 
 ### アドオンでの入れ方 / Install as an app
+
+[![アドオンのリポジトリを HA に足す / Add the app repository](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fwakimichidev%2Fpanasonic-doorphone-connect)
+[![統合を HACS で開く / Open the integration in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wakimichidev&repository=panasonic-doorphone-connect&category=integration)
+
+左のボタンで手順 1 の、右のボタンで手順 4 の画面が開きます。 / The left button opens step 1, the right one step 4.
 
 1. HA のアドオンストアの「リポジトリ」に `https://github.com/wakimichidev/panasonic-doorphone-connect` を足し、「Panasonic Doorphone Bridge (unofficial)」を入れる。HA の機器の中でビルドするので時間がかかる
 2. 端末の身分（`kiki.dat` ほか）が無ければ、アドオンの設定で `create_identity` を有効にする。登録のときに、パナソニックのクラウドへ発行を 1 回要求する。既定は無効で、身分が無ければ起動しない
